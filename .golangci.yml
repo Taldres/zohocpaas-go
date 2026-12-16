@@ -1,0 +1,27 @@
+version: "2"
+
+linters:
+  enable:
+    - bodyclose
+    - copyloopvar
+    - errorlint
+    - gocritic
+    - gosec
+    - misspell
+    - modernize
+    - nilnesserr
+    - noctx
+    - revive
+    - thelper
+    - unconvert
+    - usestdlibvars
+    - usetesting
+
+formatters:
+  enable:
+    - gofmt
+    - goimports
+  settings:
+    goimports:
+      local-prefixes:
+        - github.com/Taldres/zohocpaas-go

@@ -1,0 +1,79 @@
+{
+    "event_name": [
+        "fbl_compliant"
+    ],
+    "event_message": [
+        {
+            "email_info": {
+                "cc": [
+                    {
+                        "email_address": {
+                            "address": "cc@example.com",
+                            "name": "TestCC"
+                        }
+                    }
+                ],
+                "client_reference": "customer-unique-reference-to-identify-the-mail",
+                "bcc": [
+                    {
+                        "email_address": {
+                            "address": "bcc@example.com",
+                            "name": "TestBCC"
+                        }
+                    }
+                ],
+                "is_smtp_trigger": false,
+                "subject": "webhook test email",
+                "bounce_address": "webhooktest@example.com",
+                "is_synced": false,
+                "email_reference": "1a2b.0123456789abcdef.m1.00000004-0000-1000-8000-000000000004.00000000004@example.com",
+                "reply_to": [
+                    {
+                        "address": "replyto@example.com",
+                        "name": "TestReplyTo"
+                    }
+                ],
+                "from": {
+                    "address": "webhooktest@example.com",
+                    "name": "webhooktest"
+                },
+                "to": [
+                    {
+                        "email_address": {
+                            "address": "bouncerecipient@example.com",
+                            "name": "BounceRecipient"
+                        }
+                    },
+                    {
+                        "email_address": {
+                            "address": "testrecipient@example.com",
+                            "name": "TestRecipient"
+                        }
+                    }
+                ],
+                "tag": "unknown",
+                "processed_time": "2026-10-11T08:21:00Z",
+                "object": "email"
+            },
+            "event_data": [
+                {
+                    "details": [
+                        {
+                            "fblFrom": "mail.example.com",
+                            "returnPath": "bouncerecipient@example.com",
+                            "ip": "203.0.113.10",
+                            "from": "webhooktest@example.com",
+                            "to": [
+                                "testrecipient@example.com"
+                            ]
+                        }
+                    ],
+                    "object": "fbl_compliant"
+                }
+            ],
+            "request_id": "1a2b.0123456789abcdef.m1.00000004-0000-1000-8000-000000000004.00000000004"
+        }
+    ],
+    "mailagent_key": "1a2b.0123456789abcdef.fedcba9876543210",
+    "webhook_request_id": "1a2b.0123456789abcdef.w1.00000005-0000-1000-8000-000000000005.00000000005"
+}

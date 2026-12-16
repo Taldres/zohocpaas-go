@@ -1,0 +1,76 @@
+{
+    "event_name": [
+        "hardbounce"
+    ],
+    "event_message": [
+        {
+            "email_info": {
+                "cc": [
+                    {
+                        "email_address": {
+                            "address": "cc@example.com",
+                            "name": "TestCC"
+                        }
+                    }
+                ],
+                "client_reference": "customer-unique-reference-to-identify-the-mail",
+                "bcc": [
+                    {
+                        "email_address": {
+                            "address": "bcc@example.com",
+                            "name": "TestBCC"
+                        }
+                    }
+                ],
+                "is_smtp_trigger": false,
+                "subject": "webhook test email",
+                "bounce_address": "webhooktest@example.com",
+                "is_synced": false,
+                "email_reference": "1a2b.0123456789abcdef.m1.00000008-0000-1000-8000-000000000008.00000000008@example.com",
+                "reply_to": [
+                    {
+                        "address": "replyto@example.com",
+                        "name": "TestReplyTo"
+                    }
+                ],
+                "from": {
+                    "address": "webhooktest@example.com",
+                    "name": "webhooktest"
+                },
+                "to": [
+                    {
+                        "email_address": {
+                            "address": "bouncerecipient@example.com",
+                            "name": "BounceRecipient"
+                        }
+                    },
+                    {
+                        "email_address": {
+                            "address": "testrecipient@example.com",
+                            "name": "TestRecipient"
+                        }
+                    }
+                ],
+                "tag": "unknown",
+                "processed_time": "2026-10-11T08:21:00Z",
+                "object": "email"
+            },
+            "event_data": [
+                {
+                    "details": [
+                        {
+                            "reason": "relaying-issues",
+                            "bounced_recipient": "bouncerecipient@example.com",
+                            "time": "2026-10-11T08:21:00Z",
+                            "diagnostic_message": "bad-mailbox"
+                        }
+                    ],
+                    "object": "hardbounce"
+                }
+            ],
+            "request_id": "1a2b.0123456789abcdef.m1.00000008-0000-1000-8000-000000000008.00000000008"
+        }
+    ],
+    "mailagent_key": "1a2b.0123456789abcdef.fedcba9876543210",
+    "webhook_request_id": "1a2b.0123456789abcdef.w1.00000009-0000-1000-8000-000000000009.00000000009"
+}

@@ -1,0 +1,101 @@
+{
+    "event_name": [
+        "email_link_click"
+    ],
+    "event_message": [
+        {
+            "email_info": {
+                "cc": [
+                    {
+                        "email_address": {
+                            "address": "cc@example.com",
+                            "name": "TestCC"
+                        }
+                    }
+                ],
+                "client_reference": "customer-unique-reference-to-identify-the-mail",
+                "bcc": [
+                    {
+                        "email_address": {
+                            "address": "bcc@example.com",
+                            "name": "TestBCC"
+                        }
+                    }
+                ],
+                "is_smtp_trigger": false,
+                "subject": "Your order has shipped",
+                "bounce_address": "orders@example.com",
+                "email_reference": "1a2b.0123456789abcdef.m1.00000001-0000-1000-8000-000000000001.00000000001@example.com",
+                "reply_to": [
+                    {
+                        "address": "replyto@example.com",
+                        "name": "TestReplyTo"
+                    }
+                ],
+                "from": {
+                    "address": "orders@example.com",
+                    "name": "Example Shop"
+                },
+                "to": [
+                    {
+                        "email_address": {
+                            "address": "testrecipient@example.com",
+                            "name": "TestRecipient"
+                        }
+                    },
+                    {
+                        "email_address": {
+                            "address": "secondrecipient@example.com",
+                            "name": "SecondRecipient"
+                        }
+                    }
+                ],
+                "tag": "unknown",
+                "processed_time": "2024-10-29T07:47:42Z",
+                "object": "email"
+            },
+            "event_data": [
+                {
+                    "details": [
+                        {
+                            "email_client": {
+                                "name": "Example Mail",
+                                "version": "1.0"
+                            },
+                            "modified_time": "2024-10-29T09:29:22Z",
+                            "ip_location_info": {
+                                "zipcode": "99999",
+                                "country_code": "ZZ",
+                                "city": "SAMPLE TOWN",
+                                "latitude": "1.00",
+                                "country_name": "EXAMPLE COUNTRY",
+                                "ip_address": "198.51.100.20",
+                                "time_zone": "+100",
+                                "region": "SAMPLE REGION",
+                                "longitude": "1.00"
+                            },
+                            "browser": {
+                                "name": "Chrome",
+                                "version": "78.0.3904.87"
+                            },
+                            "operating_system": {
+                                "name": "Mac OS X",
+                                "version": "10_13_6"
+                            },
+                            "time": "2024-10-29T09:29:22Z",
+                            "clicked_link": "https://example.com/orders/42",
+                            "device": {
+                                "name": "Computer"
+                            },
+                            "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/78.0.3904.87 Safari/537.36"
+                        }
+                    ],
+                    "object": "email_link_click"
+                }
+            ],
+            "request_id": "1a2b.0123456789abcdef.m1.00000002-0000-1000-8000-000000000002.00000000002"
+        }
+    ],
+    "mailagent_key": "1a2b.0123456789abcdef.fedcba9876543210",
+    "webhook_request_id": "1a2b.0123456789abcdef.w1.00000003-0000-1000-8000-000000000003.00000000003"
+}
