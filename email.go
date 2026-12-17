@@ -1,6 +1,9 @@
 package zohocpaas
 
-import "context"
+import (
+	"context"
+	"encoding/json"
+)
 
 const emailPath = "/v1.1/email"
 
@@ -50,17 +53,44 @@ type Email struct {
 // On failure, Send returns a [RequestError] with [ChannelEmail]. Use errors.Is
 // with [ErrValidation] or [ErrTransport] to check the cause. For non-2xx
 // responses, use errors.AsType to retrieve the underlying [APIError].
+//
+// Use [EmailService.SendWithResponse] to also get the status, headers, and
+// body of a 2xx response.
 func (s *EmailService) Send(ctx context.Context, email Email) (requestID string, err error) {
-	if err = validateIdempotencyKey(email.IdempotencyKey); err != nil {
-		return "", &RequestError{Channel: ChannelEmail, Err: err}
-	}
-	var resp struct {
-		RequestID string `json:"request_id"`
-	}
-	if err = s.client.post(ctx, emailPath, s.authorization, newEmailRequest(email), &resp); err != nil {
-		return "", &RequestError{Channel: ChannelEmail, Err: err}
+	resp, err := s.SendWithResponse(ctx, email)
+	if err != nil {
+		return "", err
 	}
 	return resp.RequestID, nil
+}
+
+// SendWithResponse submits a transactional email like [EmailService.Send] and
+// returns the request ID, status, headers, and body of the 2xx response.
+//
+// A 2xx response indicates acceptance for delivery, whatever its body holds.
+// SendWithResponse returns a nil error also if the body is empty, not JSON,
+// longer than 64 KiB, or could not be read in full. [SendResponse.Truncated]
+// and [SendResponse.ReadErr] report the last two cases. An error would invite
+// a retry that sends the email twice.
+//
+// On failure, SendWithResponse returns a nil [SendResponse] and the same error
+// as Send. For a non-2xx response, the [APIError] in the error holds the
+// status, headers, and body of the response.
+func (s *EmailService) SendWithResponse(ctx context.Context, email Email) (*SendResponse, error) {
+	if err := validateIdempotencyKey(email.IdempotencyKey); err != nil {
+		return nil, &RequestError{Channel: ChannelEmail, Err: err}
+	}
+	resp, err := s.client.post(ctx, emailPath, s.authorization, newEmailRequest(email))
+	if err != nil {
+		return nil, &RequestError{Channel: ChannelEmail, Err: err}
+	}
+	var body struct {
+		RequestID string `json:"request_id"`
+	}
+	// A body that cannot be decoded leaves the request ID empty. The API accepted the email all the same.
+	_ = json.Unmarshal(resp.Raw, &body)
+	resp.RequestID = body.RequestID
+	return &resp, nil
 }
 
 // emailRequest is the request body of the email endpoint.
