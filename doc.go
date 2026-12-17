@@ -4,9 +4,15 @@
 // # Sending email
 //
 // Create a client with [New] and call [EmailService.Send] through [Client.Email].
-// A client can be shared across goroutines. A successful send indicates API
-// acceptance. Use webhooks to track delivery. The request ID may be empty
-// even when the API accepts a message.
+// Pass the API host as the Agent's SMTP/API tab shows it, such as cpaas.zoho.eu,
+// or as an https URL without a path. A single trailing slash is optional. The
+// client always builds the initial request with HTTPS and adds the API version
+// itself. New returns an error that matches [ErrInvalidConfig] for a host or an
+// API key that it cannot use. Without an HTTP client of the caller's, the client
+// does not follow redirects. A caller's HTTP client is used as it is and controls
+// the requests after a redirect. A client can be shared across goroutines. A
+// successful send indicates API acceptance. Use webhooks to track delivery. The
+// request ID may be empty even when the API accepts a message.
 //
 // [EmailService.SendWithResponse] sends the same request and returns a
 // [SendResponse] with the status, headers, and body of the 2xx response, also

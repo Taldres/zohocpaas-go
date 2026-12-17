@@ -46,13 +46,13 @@ func sendError(t *testing.T, client *zohocpaas.Client, email zohocpaas.Email) er
 // responseError returns the error of a Send to a server that responds with status and body.
 func responseError(t *testing.T, status int, body string) error {
 	t.Helper()
-	return sendError(t, newTestClient(newTestServer(t, status, body, nil)), testEmail)
+	return sendError(t, newTestClient(t, newTestServer(t, status, body, nil)), testEmail)
 }
 
 // noRequestClient returns a client whose transport fails the test if a request is sent.
-func noRequestClient(t *testing.T, baseURL string) *zohocpaas.Client {
+func noRequestClient(t *testing.T) *zohocpaas.Client {
 	t.Helper()
-	return zohocpaas.New(baseURL, testAPIKey, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+	return mustNew(t, "cpaas.zoho.eu", testAPIKey, &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		t.Error("a request was sent")
 		return nil, errors.New("unexpected request")
 	})})
@@ -68,13 +68,29 @@ func oversizedKeyError(t *testing.T) error {
 	t.Helper()
 	email := testEmail
 	email.IdempotencyKey = strings.Repeat("k", zohocpaas.MaxIdempotencyKeyLength+1)
-	return sendError(t, noRequestClient(t, "https://cpaas.zoho.eu"), email)
+	return sendError(t, noRequestClient(t), email)
 }
 
-// invalidBaseURLError returns the error of a Send through a client with a base URL that cannot be parsed.
-func invalidBaseURLError(t *testing.T) error {
+// nilContextError returns the error of a Send with a nil context, for which no HTTP request can be created.
+func nilContextError(t *testing.T) error {
 	t.Helper()
-	return sendError(t, noRequestClient(t, "https://exa mple.com/%zz"), testEmail)
+	var ctx context.Context
+	_, err := noRequestClient(t).Email.Send(ctx, testEmail)
+	return err
+}
+
+// invalidHostError returns the error of New for a URL with credentials.
+func invalidHostError(t *testing.T) error {
+	t.Helper()
+	_, err := zohocpaas.New("https://bob:"+testAPIKey+"@example.com", testAPIKey, nil)
+	return err
+}
+
+// emptyAPIKeyError returns the error of New for an API key that holds only its scheme.
+func emptyAPIKeyError(t *testing.T) error {
+	t.Helper()
+	_, err := zohocpaas.New("cpaas.zoho.eu", "Zoho-enczapikey ", nil)
+	return err
 }
 
 // closedServerError returns the error of a Send to a server that no longer listens.
@@ -83,7 +99,7 @@ func closedServerError(t *testing.T) error {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	baseURL, httpClient := srv.URL, srv.Client()
 	srv.Close()
-	return sendError(t, zohocpaas.New(baseURL, testAPIKey, httpClient), testEmail)
+	return sendError(t, mustNew(t, baseURL, testAPIKey, httpClient), testEmail)
 }
 
 // failingTransportError returns the error of a Send through a transport that fails with a cause whose text contains
@@ -91,7 +107,7 @@ func closedServerError(t *testing.T) error {
 func failingTransportError(t *testing.T) error {
 	t.Helper()
 	cause := errors.New("dial https://api.example.com/?to=bob@example.com: connection refused")
-	client := zohocpaas.New("https://api.example.com", testAPIKey, &http.Client{Transport: failingTransport{cause}})
+	client := mustNew(t, "api.example.com", testAPIKey, &http.Client{Transport: failingTransport{cause}})
 	return sendError(t, client, testEmail)
 }
 
@@ -100,7 +116,7 @@ func canceledError(t *testing.T) error {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := newTestClient(newBlockingServer(t)).Email.Send(ctx, testEmail)
+	_, err := newTestClient(t, newBlockingServer(t)).Email.Send(ctx, testEmail)
 	return err
 }
 
@@ -109,7 +125,7 @@ func deadlineError(t *testing.T) error {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
-	_, err := newTestClient(newBlockingServer(t)).Email.Send(ctx, testEmail)
+	_, err := newTestClient(t, newBlockingServer(t)).Email.Send(ctx, testEmail)
 	return err
 }
 
@@ -118,7 +134,7 @@ func clientTimeoutError(t *testing.T) error {
 	t.Helper()
 	srv := newBlockingServer(t)
 	httpClient := &http.Client{Transport: srv.Client().Transport, Timeout: 50 * time.Millisecond}
-	return sendError(t, zohocpaas.New(srv.URL, testAPIKey, httpClient), testEmail)
+	return sendError(t, mustNew(t, srv.URL, testAPIKey, httpClient), testEmail)
 }
 
 // handshakeTimeoutError returns the error of a Send whose TLS handshake times out. The timeout of the handshake is a
@@ -150,7 +166,7 @@ func handshakeTimeoutError(t *testing.T) error {
 		<-done
 	})
 	httpClient := &http.Client{Transport: &http.Transport{TLSHandshakeTimeout: 50 * time.Millisecond}}
-	return sendError(t, zohocpaas.New("https://"+ln.Addr().String(), testAPIKey, httpClient), testEmail)
+	return sendError(t, mustNew(t, ln.Addr().String(), testAPIKey, httpClient), testEmail)
 }
 
 // webhookError returns the error of ParseWebhook for body, signed with signingKey and verified with key.
@@ -226,10 +242,17 @@ func TestSafeError(t *testing.T) {
 			"zohocpaas: email: request validation failed: idempotency key exceeds 100 characters"},
 		{"oversized idempotency key without RequestError", causeOf(oversizedKeyError),
 			"zohocpaas: request validation failed: idempotency key exceeds 100 characters"},
-		{"invalid base URL", invalidBaseURLError,
-			"zohocpaas: email: request validation failed: HTTP request cannot be created (invalid base URL or nil context)"},
-		{"invalid base URL without RequestError", causeOf(invalidBaseURLError),
-			"zohocpaas: request validation failed: HTTP request cannot be created (invalid base URL or nil context)"},
+		{"nil context", nilContextError,
+			"zohocpaas: email: request validation failed: HTTP request cannot be created (nil context)"},
+		{"nil context without RequestError", causeOf(nilContextError),
+			"zohocpaas: request validation failed: HTTP request cannot be created (nil context)"},
+
+		// Configuration errors.
+		{"invalid host", invalidHostError,
+			"zohocpaas: invalid configuration: host must not include user information"},
+		{"wrapped invalid host", wrapped(invalidHostError),
+			"zohocpaas: invalid configuration: host must not include user information"},
+		{"empty API key", emptyAPIKeyError, "zohocpaas: invalid configuration: API key is empty"},
 
 		// Transport errors.
 		{"closed server", closedServerError, "zohocpaas: email: transport error"},
@@ -332,6 +355,8 @@ func TestSafeError(t *testing.T) {
 			"zohocpaas: invalid webhook signature"},
 		{"wrapped ErrInvalidPayload", errorOf(fmt.Errorf("%w: bob@example.com", zohocpaas.ErrInvalidPayload)),
 			"zohocpaas: invalid webhook payload"},
+		{"wrapped ErrInvalidConfig", errorOf(fmt.Errorf("%w: host exa mple.com", zohocpaas.ErrInvalidConfig)),
+			"zohocpaas: invalid configuration"},
 		{"wrapped ErrDuplicateIdempotencyKey", errorOf(fmt.Errorf("job for bob@example.com: %w", zohocpaas.ErrDuplicateIdempotencyKey)),
 			"zohocpaas: duplicate idempotency key"},
 
@@ -382,8 +407,10 @@ func TestSafeErrorEqualsTextOfLocalErrors(t *testing.T) {
 	for name, fn := range map[string]func(*testing.T) error{
 		"oversized idempotency key":               oversizedKeyError,
 		"oversized idempotency key without cause": causeOf(oversizedKeyError),
-		"invalid base URL":                        invalidBaseURLError,
-		"invalid base URL without cause":          causeOf(invalidBaseURLError),
+		"nil context":                             nilContextError,
+		"nil context without cause":               causeOf(nilContextError),
+		"invalid host":                            invalidHostError,
+		"empty API key":                           emptyAPIKeyError,
 		"invalid signature":                       signatureError,
 		"no authentication key":                   noKeyError,
 		"body that is not a JSON object":          payloadErrorOf(`[]`),
@@ -411,9 +438,12 @@ func TestSafeErrorKeepsOriginalError(t *testing.T) {
 	}{
 		{"oversized idempotency key", oversizedKeyError,
 			"zohocpaas: email: request validation failed: idempotency key exceeds 100 characters", zohocpaas.ErrValidation},
-		{"invalid base URL", invalidBaseURLError,
-			"zohocpaas: email: request validation failed: HTTP request cannot be created (invalid base URL or nil context)",
+		{"nil context", nilContextError,
+			"zohocpaas: email: request validation failed: HTTP request cannot be created (nil context)",
 			zohocpaas.ErrValidation},
+		{"invalid host", invalidHostError,
+			"zohocpaas: invalid configuration: host must not include user information",
+			zohocpaas.ErrInvalidConfig},
 		{"no authentication key", noKeyError, "zohocpaas: invalid webhook signature: no authentication key configured",
 			zohocpaas.ErrInvalidSignature},
 		{"two event messages", payloadErrorOf(`{"event_name":"x","event_message":[{},{}]}`),

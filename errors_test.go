@@ -94,7 +94,7 @@ func TestAPIErrorParsesResponseFormats(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := newTestServer(t, tt.status, tt.body, nil)
 
-			requestID, err := newTestClient(srv).Email.Send(t.Context(), testEmail)
+			requestID, err := newTestClient(t, srv).Email.Send(t.Context(), testEmail)
 			apiErr, ok := errors.AsType[*zohocpaas.APIError](err)
 			if !ok {
 				t.Fatalf("error = %v, want an *APIError", err)
@@ -145,7 +145,7 @@ func TestAPIErrorKeepsResponse(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			srv := newResponseServer(t, tt.status, tt.header, tt.body)
 
-			_, err := newTestClient(srv).Email.Send(t.Context(), testEmail)
+			_, err := newTestClient(t, srv).Email.Send(t.Context(), testEmail)
 			apiErr, ok := errors.AsType[*zohocpaas.APIError](err)
 			if !ok {
 				t.Fatalf("error = %v, want an *APIError", err)
@@ -197,7 +197,7 @@ func TestAPIErrorFromSendMatchesDuplicateIdempotencyKey(t *testing.T) {
 
 	email := testEmail
 	email.IdempotencyKey = "job-42"
-	_, err := newTestClient(srv).Email.Send(t.Context(), email)
+	_, err := newTestClient(t, srv).Email.Send(t.Context(), email)
 	assertEmailRequestError(t, err)
 	if want := "zohocpaas: email: 409 Conflict (TM_7001): Request Denied"; err.Error() != want {
 		t.Errorf("error = %q, want %q", err, want)
@@ -230,7 +230,7 @@ func TestAPIErrorSummary(t *testing.T) {
 func TestEmailAPIErrorTypedCodes(t *testing.T) {
 	srv := newTestServer(t, http.StatusUnauthorized,
 		`{"channel":"sms","error":{"code":"TM_4001","details":[{},{"code":"FUTURE_123"},{"code":"SERR_157"}]}}`, nil)
-	_, err := newTestClient(srv).Email.Send(t.Context(), testEmail)
+	_, err := newTestClient(t, srv).Email.Send(t.Context(), testEmail)
 	wrapped := fmt.Errorf("send: %w", err)
 	reqErr, ok := errors.AsType[*zohocpaas.RequestError](wrapped)
 	if !ok || reqErr.Channel != "email" {
@@ -341,7 +341,7 @@ func TestErrorTypesAcceptNilPointers(t *testing.T) {
 	}
 	targets := []error{
 		zohocpaas.ErrValidation, zohocpaas.ErrTransport, zohocpaas.ErrDuplicateIdempotencyKey,
-		zohocpaas.ErrInvalidSignature, zohocpaas.ErrInvalidPayload, context.Canceled,
+		zohocpaas.ErrInvalidSignature, zohocpaas.ErrInvalidPayload, zohocpaas.ErrInvalidConfig, context.Canceled,
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

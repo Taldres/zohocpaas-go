@@ -33,7 +33,7 @@ func TestEmailSendRequest(t *testing.T) {
 		`{"data":[{"code":"EM_104","additional_info":[],"message":"Email request received"}],"message":"OK","request_id":"req-1"}`,
 		func(r receivedRequest) { got = r })
 
-	requestID, err := newTestClient(srv).Email.Send(t.Context(), zohocpaas.Email{
+	requestID, err := newTestClient(t, srv).Email.Send(t.Context(), zohocpaas.Email{
 		From:            zohocpaas.Address{Address: "sender@example.com", Name: "Sender"},
 		To:              []zohocpaas.Address{{Address: "first@example.com"}, {Address: "second@example.com", Name: "Second"}},
 		ReplyTo:         []zohocpaas.Address{{Address: "support@example.com", Name: "Support"}},
@@ -73,7 +73,7 @@ func TestEmailSendOmitsEmptyFields(t *testing.T) {
 	var got receivedRequest
 	srv := newTestServer(t, http.StatusCreated, "", func(r receivedRequest) { got = r })
 
-	_, err := newTestClient(srv).Email.Send(t.Context(), zohocpaas.Email{
+	_, err := newTestClient(t, srv).Email.Send(t.Context(), zohocpaas.Email{
 		From:    zohocpaas.Address{Address: "sender@example.com"},
 		To:      []zohocpaas.Address{{Address: "recipient@example.com"}},
 		Subject: "Subject",
@@ -93,7 +93,7 @@ func TestEmailSendOmitsEmptyFields(t *testing.T) {
 func TestEmailSendValidatesIdempotencyKeyLength(t *testing.T) {
 	requests := 0
 	srv := newTestServer(t, http.StatusCreated, "", func(receivedRequest) { requests++ })
-	client := newTestClient(srv)
+	client := newTestClient(t, srv)
 
 	// The limit counts characters, not bytes: 100 umlauts are 200 bytes and still allowed.
 	email := testEmail
@@ -125,7 +125,7 @@ func TestEmailSendWithResponse(t *testing.T) {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			srv := newResponseServer(t, status, http.Header{"X-Example": {"value-1"}}, body)
 
-			resp, err := newTestClient(srv).Email.SendWithResponse(t.Context(), testEmail)
+			resp, err := newTestClient(t, srv).Email.SendWithResponse(t.Context(), testEmail)
 			if err != nil {
 				t.Fatalf("SendWithResponse: %v", err)
 			}
@@ -150,7 +150,7 @@ func TestEmailSendWithResponseFailsLikeSend(t *testing.T) {
 		`{"code":"TM_7001","details":[{"code":"SM_158"}],"message":"Request Denied"}`, nil)
 	longKey := testEmail
 	longKey.IdempotencyKey = strings.Repeat("a", zohocpaas.MaxIdempotencyKeyLength+1)
-	unreachable := zohocpaas.New("https://example.com", testAPIKey,
+	unreachable := mustNew(t, "example.com", testAPIKey,
 		&http.Client{Transport: failingTransport{errors.New("connection refused")}})
 	categories := []error{zohocpaas.ErrValidation, zohocpaas.ErrTransport, zohocpaas.ErrDuplicateIdempotencyKey}
 
@@ -160,9 +160,9 @@ func TestEmailSendWithResponseFailsLikeSend(t *testing.T) {
 		email  zohocpaas.Email
 		want   error
 	}{
-		{"validation", newTestClient(srv), longKey, zohocpaas.ErrValidation},
+		{"validation", newTestClient(t, srv), longKey, zohocpaas.ErrValidation},
 		{"transport", unreachable, testEmail, zohocpaas.ErrTransport},
-		{"API", newTestClient(srv), testEmail, zohocpaas.ErrDuplicateIdempotencyKey},
+		{"API", newTestClient(t, srv), testEmail, zohocpaas.ErrDuplicateIdempotencyKey},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
