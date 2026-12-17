@@ -35,7 +35,10 @@
 // Use [WebhookEvent.Channel] to route verified events. [ChannelUnknown] indicates
 // that the channel could not be identified. An unfamiliar event can belong to
 // [ChannelEmail] without providing typed details. Check [WebhookEvent.Email]
-// before accessing it. Applications handle deduplication and missing identifiers.
+// before accessing it. A recognized email event carries the fields of its
+// payload in [EmailEvent], except the object markers that [WebhookEvent.Channel]
+// and [WebhookEvent.Type] already express. Applications handle deduplication and
+// missing identifiers.
 //
 // This unofficial client is independent of Zoho. See the [API reference]
 // and [webhook documentation].

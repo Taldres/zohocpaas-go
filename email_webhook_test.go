@@ -2,6 +2,7 @@ package zohocpaas_test
 
 import (
 	"errors"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -18,8 +19,35 @@ func parseTime(t *testing.T, value string) time.Time {
 	return parsed
 }
 
+// dashboardInfo is the email_info of the fixtures that follow the test events of Zoho's dashboard. They differ in the
+// reference and the processing time of the email.
+func dashboardInfo(t *testing.T, reference, processed string) zohocpaas.EmailInfo {
+	t.Helper()
+	return zohocpaas.EmailInfo{
+		Subject: "webhook test email",
+		From:    zohocpaas.Address{Address: "webhooktest@example.com", Name: "webhooktest"},
+		To: []zohocpaas.Address{
+			{Address: "bouncerecipient@example.com", Name: "BounceRecipient"},
+			{Address: "testrecipient@example.com", Name: "TestRecipient"},
+		},
+		Cc:              []zohocpaas.Address{{Address: "cc@example.com", Name: "TestCC"}},
+		Bcc:             []zohocpaas.Address{{Address: "bcc@example.com", Name: "TestBCC"}},
+		ReplyTo:         []zohocpaas.Address{{Address: "replyto@example.com", Name: "TestReplyTo"}},
+		BounceAddress:   "webhooktest@example.com",
+		ClientReference: "customer-unique-reference-to-identify-the-mail",
+		EmailReference:  "1a2b.0123456789abcdef.m1." + reference + "@example.com",
+		Tag:             "unknown",
+		ProcessedAt:     parseTime(t, processed),
+	}
+}
+
 func TestParseWebhookParsesEmailEvents(t *testing.T) {
-	const clientReference = "customer-unique-reference-to-identify-the-mail"
+	const (
+		agent     = "1a2b.0123456789abcdef.fedcba9876543210"
+		userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_13_6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/78.0.3904.87 Safari/537.36"
+	)
+	chrome := zohocpaas.SoftwareInfo{Name: "Chrome", Version: "78.0.3904.87"}
+	macOS := zohocpaas.SoftwareInfo{Name: "Mac OS X", Version: "10_13_6"}
 	tests := []struct {
 		fixture string
 		want    zohocpaas.WebhookEvent
@@ -32,11 +60,13 @@ func TestParseWebhookParsesEmailEvents(t *testing.T) {
 				Type:             zohocpaas.EventEmailDelivered,
 				RequestID:        "1a2b.0123456789abcdef.m1.00000006-0000-1000-8000-000000000006.00000000006",
 				WebhookRequestID: "1a2b.0123456789abcdef.w1.00000007-0000-1000-8000-000000000007.00000000007",
+				MailAgentKey:     agent,
 			},
 			email: zohocpaas.EmailEvent{
-				ClientReference: clientReference,
-				Time:            parseTime(t, "2026-10-11T08:21:00Z"),
-				Recipient:       "testrecipient@example.com",
+				Recipient: "testrecipient@example.com",
+				Time:      parseTime(t, "2026-10-11T08:21:00Z"),
+				Info:      dashboardInfo(t, "00000006-0000-1000-8000-000000000006.00000000006", "2026-10-11T08:21:00Z"),
+				Delivery:  &zohocpaas.EmailDelivery{Status: "DELIVERED"},
 			},
 		},
 		{
@@ -46,13 +76,13 @@ func TestParseWebhookParsesEmailEvents(t *testing.T) {
 				Type:             zohocpaas.EventEmailSoftBounce,
 				RequestID:        "1a2b.0123456789abcdef.m1.0000000e-0000-1000-8000-00000000000e.0000000000e",
 				WebhookRequestID: "1a2b.0123456789abcdef.w1.0000000f-0000-1000-8000-00000000000f.0000000000f",
+				MailAgentKey:     agent,
 			},
 			email: zohocpaas.EmailEvent{
-				ClientReference:   clientReference,
-				Time:              parseTime(t, "2026-10-11T08:21:00Z"),
-				Recipient:         "bouncerecipient@example.com",
-				BounceReason:      "relaying-issues",
-				DiagnosticMessage: "policy-related",
+				Recipient: "bouncerecipient@example.com",
+				Time:      parseTime(t, "2026-10-11T08:21:00Z"),
+				Info:      dashboardInfo(t, "0000000e-0000-1000-8000-00000000000e.0000000000e", "2026-10-11T08:21:00Z"),
+				Bounce:    &zohocpaas.EmailBounce{Reason: "relaying-issues", DiagnosticMessage: "policy-related"},
 			},
 		},
 		{
@@ -62,13 +92,13 @@ func TestParseWebhookParsesEmailEvents(t *testing.T) {
 				Type:             zohocpaas.EventEmailHardBounce,
 				RequestID:        "1a2b.0123456789abcdef.m1.00000008-0000-1000-8000-000000000008.00000000008",
 				WebhookRequestID: "1a2b.0123456789abcdef.w1.00000009-0000-1000-8000-000000000009.00000000009",
+				MailAgentKey:     agent,
 			},
 			email: zohocpaas.EmailEvent{
-				ClientReference:   clientReference,
-				Time:              parseTime(t, "2026-10-11T08:21:00Z"),
-				Recipient:         "bouncerecipient@example.com",
-				BounceReason:      "relaying-issues",
-				DiagnosticMessage: "bad-mailbox",
+				Recipient: "bouncerecipient@example.com",
+				Time:      parseTime(t, "2026-10-11T08:21:00Z"),
+				Info:      dashboardInfo(t, "00000008-0000-1000-8000-000000000008.00000000008", "2026-10-11T08:21:00Z"),
+				Bounce:    &zohocpaas.EmailBounce{Reason: "relaying-issues", DiagnosticMessage: "bad-mailbox"},
 			},
 		},
 		{
@@ -78,12 +108,21 @@ func TestParseWebhookParsesEmailEvents(t *testing.T) {
 				Type:             zohocpaas.EventEmailHardBounce,
 				RequestID:        "1a2b.0123456789abcdef.m1.0000000a-0000-1000-8000-00000000000a.0000000000a",
 				WebhookRequestID: "1a2b.0123456789abcdef.w1.0000000b-0000-1000-8000-00000000000b.0000000000b",
+				MailAgentKey:     agent,
 			},
 			email: zohocpaas.EmailEvent{
-				Time:              parseTime(t, "2026-10-11T08:30:53Z"),
-				Recipient:         "test+hard_bounce@example.com",
-				BounceReason:      "uncategorized-bounce",
-				DiagnosticMessage: "sandbox testing",
+				Recipient: "test+hard_bounce@example.com",
+				Time:      parseTime(t, "2026-10-11T08:30:53Z"),
+				Info: zohocpaas.EmailInfo{
+					Subject:        "Test email",
+					From:           zohocpaas.Address{Address: "sender@example.com"},
+					To:             []zohocpaas.Address{{Address: "test+hard_bounce@example.com"}},
+					BounceAddress:  "sender@bounce.example.com",
+					EmailReference: "1a2b.0123456789abcdef.m1.0000000a-0000-1000-8000-00000000000a.0000000000a@bounce.example.com",
+					RemoteIP:       "203.0.113.10",
+					ProcessedAt:    parseTime(t, "2026-10-11T08:30:53Z"),
+				},
+				Bounce: &zohocpaas.EmailBounce{Reason: "uncategorized-bounce", DiagnosticMessage: "sandbox testing"},
 			},
 		},
 		{
@@ -93,11 +132,24 @@ func TestParseWebhookParsesEmailEvents(t *testing.T) {
 				Type:             zohocpaas.EventEmailOpen,
 				RequestID:        "1a2b.0123456789abcdef.m1.0000000c-0000-1000-8000-00000000000c.0000000000c",
 				WebhookRequestID: "1a2b.0123456789abcdef.w1.0000000d-0000-1000-8000-00000000000d.0000000000d",
+				MailAgentKey:     agent,
 			},
 			// The email had four recipients, and an open does not identify the one who opened it.
 			email: zohocpaas.EmailEvent{
-				ClientReference: clientReference,
-				Time:            parseTime(t, "2026-10-11T08:20:53Z"),
+				Time: parseTime(t, "2026-10-11T08:20:53Z"),
+				Info: dashboardInfo(t, "0000000c-0000-1000-8000-00000000000c.0000000000c", "2026-10-11T08:20:53Z"),
+				Engagement: &zohocpaas.EmailEngagement{
+					UserAgent:       userAgent,
+					EmailClient:     zohocpaas.SoftwareInfo{Name: "unknown", Version: "unknown"},
+					Browser:         chrome,
+					OperatingSystem: macOS,
+					DeviceType:      "Computer",
+					Location: zohocpaas.IPLocation{
+						IP: "203.0.113.10", City: "EXAMPLE CITY", Region: "EXAMPLE REGION", PostalCode: "00000",
+						CountryCode: "ZZ", CountryName: "EXAMPLE COUNTRY", Latitude: "0.00", Longitude: "0.00", TimeZone: "+000",
+					},
+					ModifiedAt: parseTime(t, "2026-10-11T08:20:53Z"),
+				},
 			},
 		},
 		{
@@ -107,11 +159,39 @@ func TestParseWebhookParsesEmailEvents(t *testing.T) {
 				Type:             zohocpaas.EventEmailLinkClick,
 				RequestID:        "1a2b.0123456789abcdef.m1.00000002-0000-1000-8000-000000000002.00000000002",
 				WebhookRequestID: "1a2b.0123456789abcdef.w1.00000003-0000-1000-8000-000000000003.00000000003",
+				MailAgentKey:     agent,
 			},
 			email: zohocpaas.EmailEvent{
-				ClientReference: clientReference,
-				Time:            parseTime(t, "2024-10-29T09:29:22Z"),
-				ClickedLink:     "https://example.com/orders/42",
+				Time: parseTime(t, "2024-10-29T09:29:22Z"),
+				Info: zohocpaas.EmailInfo{
+					Subject: "Your order has shipped",
+					From:    zohocpaas.Address{Address: "orders@example.com", Name: "Example Shop"},
+					To: []zohocpaas.Address{
+						{Address: "testrecipient@example.com", Name: "TestRecipient"},
+						{Address: "secondrecipient@example.com", Name: "SecondRecipient"},
+					},
+					Cc:              []zohocpaas.Address{{Address: "cc@example.com", Name: "TestCC"}},
+					Bcc:             []zohocpaas.Address{{Address: "bcc@example.com", Name: "TestBCC"}},
+					ReplyTo:         []zohocpaas.Address{{Address: "replyto@example.com", Name: "TestReplyTo"}},
+					BounceAddress:   "orders@example.com",
+					ClientReference: "customer-unique-reference-to-identify-the-mail",
+					EmailReference:  "1a2b.0123456789abcdef.m1.00000001-0000-1000-8000-000000000001.00000000001@example.com",
+					Tag:             "unknown",
+					ProcessedAt:     parseTime(t, "2024-10-29T07:47:42Z"),
+				},
+				Engagement: &zohocpaas.EmailEngagement{
+					ClickedLink:     "https://example.com/orders/42",
+					UserAgent:       userAgent,
+					EmailClient:     zohocpaas.SoftwareInfo{Name: "Example Mail", Version: "1.0"},
+					Browser:         chrome,
+					OperatingSystem: macOS,
+					DeviceType:      "Computer",
+					Location: zohocpaas.IPLocation{
+						IP: "198.51.100.20", City: "SAMPLE TOWN", Region: "SAMPLE REGION", PostalCode: "99999",
+						CountryCode: "ZZ", CountryName: "EXAMPLE COUNTRY", Latitude: "1.00", Longitude: "1.00", TimeZone: "+100",
+					},
+					ModifiedAt: parseTime(t, "2024-10-29T09:29:22Z"),
+				},
 			},
 		},
 		{
@@ -121,11 +201,20 @@ func TestParseWebhookParsesEmailEvents(t *testing.T) {
 				Type:             zohocpaas.EventEmailSpamComplaint,
 				RequestID:        "1a2b.0123456789abcdef.m1.00000004-0000-1000-8000-000000000004.00000000004",
 				WebhookRequestID: "1a2b.0123456789abcdef.w1.00000005-0000-1000-8000-000000000005.00000000005",
+				MailAgentKey:     agent,
 			},
+			// The complaint names a return path that is not the recipient who complained.
 			email: zohocpaas.EmailEvent{
-				ClientReference: clientReference,
-				Time:            parseTime(t, "2026-10-11T08:21:00Z"),
-				Recipient:       "testrecipient@example.com",
+				Recipient: "testrecipient@example.com",
+				Time:      parseTime(t, "2026-10-11T08:21:00Z"),
+				Info:      dashboardInfo(t, "00000004-0000-1000-8000-000000000004.00000000004", "2026-10-11T08:21:00Z"),
+				SpamComplaint: &zohocpaas.EmailSpamComplaint{
+					Recipients:       []string{"testrecipient@example.com"},
+					From:             "webhooktest@example.com",
+					ReturnPath:       "bouncerecipient@example.com",
+					FeedbackLoopFrom: "mail.example.com",
+					IP:               "203.0.113.10",
+				},
 			},
 		},
 	}
@@ -138,8 +227,8 @@ func TestParseWebhookParsesEmailEvents(t *testing.T) {
 			if got.Email == nil {
 				t.Fatalf("event = %+v without email details", got)
 			}
-			if *got.Email != tt.email {
-				t.Errorf("email event = %+v\nwant          %+v", *got.Email, tt.email)
+			if !reflect.DeepEqual(*got.Email, tt.email) {
+				t.Errorf("email event = %#v\nwant          %#v", *got.Email, tt.email)
 			}
 			got.Email = nil
 			if got != tt.want {
@@ -240,6 +329,9 @@ func TestParseWebhookRejectsMalformedEmailEvent(t *testing.T) {
 		{"details of another type", `{"event_name": ["hardbounce"], "event_message": [{` + info + `, "event_data": [{"details": ["recipient@example.com"]}], "request_id": "r-1"}]}`},
 		{"time not in RFC 3339", `{"event_name": ["hardbounce"], "event_message": [{` + info + `, "event_data": [{"details": [{"time": "11.10.2026 08:21"}]}], "request_id": "r-1"}]}`},
 		{"processed time not in RFC 3339", `{"event_name": ["delivered"], "event_message": [{"email_info": {"processed_time": "yesterday"}, "event_data": [{"details": [{}]}], "request_id": "r-1"}]}`},
+		{"processed time not in RFC 3339 beside an event time", `{"event_name": ["hardbounce"], "event_message": [{"email_info": {"processed_time": "yesterday"}, ` + details + `, "request_id": "r-1"}]}`},
+		{"modified time not in RFC 3339", `{"event_name": ["email_open"], "event_message": [{` + info + `, "event_data": [{"details": [{"modified_time": "yesterday"}]}], "request_id": "r-1"}]}`},
+		{"field of another type", `{"event_name": ["email_open"], "event_message": [{` + info + `, "event_data": [{"details": [{"ip_location_info": {"latitude": 0}}]}], "request_id": "r-1"}]}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

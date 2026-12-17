@@ -242,7 +242,8 @@ Check the error before routing.
 | --- | --- | --- |
 | `WebhookEvent.RequestID` | Identifies the original send request. Multiple events can share it. | Recognized email events return `ErrInvalidPayload`. Other events can have an empty ID. |
 | `WebhookEvent.WebhookRequestID` | Identifies the webhook request. | Parsing succeeds with an empty string. Never use an empty ID as a deduplication key. |
-| `EmailEvent.ClientReference` | Carries the application-defined reference from the send request. | Empty string. |
+| `WebhookEvent.MailAgentKey` | Identifies the Mail Agent that the event belongs to. | Empty string. |
+| `EmailInfo.ClientReference` | Carries the application-defined reference from the send request. | Empty string. |
 
 The signature covers the body only. The client does not validate the unsigned timestamp in the
 signature header. Use a nonempty `WebhookRequestID` to detect repeated requests. If it is missing,
@@ -259,10 +260,22 @@ apply your application's fallback policy before performing any action that must 
 | `EventEmailLinkClick` | First recorded click by a recipient on a tracked link. |
 | `EventEmailSpamComplaint` | A recipient reported the message as spam. |
 
-Recognized email events populate `WebhookEvent.Email`. The recipient is empty if the payload does
-not identify a single address. The event time falls back to the email processing time and is zero
-if both timestamps are missing. Open and click events omit IP addresses, location, and device
-information from `EmailEvent`. The raw body may still contain these details.
+Recognized email events populate `WebhookEvent.Email` with the fields of the payload, except the
+`object` markers that `Channel` and `Type` already express. A field that Zoho adds later is only in
+the raw body until the SDK reads it.
+`EmailEvent.Info` describes the email: subject, sender, recipients, references, and processing time.
+The details of the event type are in one of the following fields. The others are `nil`.
+
+| Field | Event types | Contents |
+| --- | --- | --- |
+| `Bounce` | Hard and soft bounce | Reason and the receiving server's diagnostic message |
+| `Delivery` | Delivered | Delivery status |
+| `Engagement` | Open and link click | Clicked link, user agent, email client, browser, operating system, device, IP address and location |
+| `SpamComplaint` | Spam complaint | Complaining recipients, sender, return path, feedback loop sender, and IP address |
+
+The recipient is empty if the payload does not identify a single address. The event time falls
+back to the email processing time and is zero if both timestamps are missing. A field that the
+payload omits is the zero value. A field of an unexpected type makes the payload invalid.
 
 Missing or blank event names and null entries in required single-value arrays are invalid.
 

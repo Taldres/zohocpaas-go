@@ -35,6 +35,8 @@ type WebhookEvent struct {
 	// WebhookRequestID identifies the webhook request. If omitted, it is empty.
 	// Only use a nonempty ID for deduplication.
 	WebhookRequestID string
+	// MailAgentKey identifies the Mail Agent that the event belongs to. If omitted, it is empty.
+	MailAgentKey string
 	// Email contains details for recognized email events. It may be nil even
 	// when Channel is [ChannelEmail].
 	Email *EmailEvent
@@ -101,6 +103,7 @@ type webhookPayload struct {
 	EventName        json.RawMessage `json:"event_name"`
 	EventMessage     json.RawMessage `json:"event_message"`
 	WebhookRequestID string          `json:"webhook_request_id"`
+	MailAgentKey     string          `json:"mailagent_key"`
 }
 
 // eventMessage is the part of event_message that every channel shares.
@@ -128,13 +131,18 @@ func parseWebhookEvent(body []byte) (WebhookEvent, error) {
 	if json.Unmarshal(message, &m) != nil {
 		return WebhookEvent{}, payloadError("event_message is not a JSON object")
 	}
-	event := WebhookEvent{Type: EventType(name), RequestID: m.RequestID, WebhookRequestID: p.WebhookRequestID}
+	event := WebhookEvent{
+		Type:             EventType(name),
+		RequestID:        m.RequestID,
+		WebhookRequestID: p.WebhookRequestID,
+		MailAgentKey:     p.MailAgentKey,
+	}
 
 	if eventType, ok := emailEventType(name); ok {
 		if strings.TrimSpace(m.RequestID) == "" {
 			return WebhookEvent{}, payloadError("request_id is missing")
 		}
-		email, err := parseEmailEvent(message)
+		email, err := parseEmailEvent(eventType, message)
 		if err != nil {
 			return WebhookEvent{}, err
 		}
