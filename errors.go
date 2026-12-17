@@ -30,6 +30,9 @@ var (
 	ErrInvalidSignature = errors.New("zohocpaas: invalid webhook signature")
 	// ErrInvalidPayload indicates that a verified webhook body could not be parsed.
 	ErrInvalidPayload = errors.New("zohocpaas: invalid webhook payload")
+	// ErrInvalidConfig indicates that [New] rejected the host or the API key. The error names the rule that the value
+	// breaks, never the value itself. It is not a [RequestError].
+	ErrInvalidConfig = errors.New("zohocpaas: invalid configuration")
 )
 
 // RequestError identifies the channel of a failed outbound operation.

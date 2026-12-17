@@ -15,9 +15,10 @@ The import path is `github.com/Taldres/zohocpaas-go`. The package name is `zohoc
 
 ## Send transactional email
 
-Use the API host and email API key from your Agent's **SMTP/API** tab. Choose the host for your
-account's data center, such as `https://cpaas.zoho.eu` or `https://cpaas.zoho.com`. Omit the API
-version from the base URL. The client accepts keys with or without the `Zoho-enczapikey` prefix.
+Use the API host and email API key from your Agent's **SMTP/API** tab. Pass the host as the tab shows
+it, such as `cpaas.zoho.eu` or `cpaas.zoho.com`. `https://cpaas.zoho.eu` names the same host, and a
+single trailing slash is optional. The SDK always builds the initial request with HTTPS and adds the
+API version itself. It accepts keys with or without the `Zoho-enczapikey` prefix.
 
 ```go
 package main
@@ -31,7 +32,10 @@ import (
 )
 
 func main() {
-    client := zohocpaas.New("https://cpaas.zoho.eu", os.Getenv("ZOHO_CPAAS_EMAIL_API_KEY"), nil)
+    client, err := zohocpaas.New("cpaas.zoho.eu", os.Getenv("ZOHO_CPAAS_EMAIL_API_KEY"), nil)
+    if err != nil {
+        log.Fatal(err) // The error names the rule that the host or the key breaks, never the value.
+    }
 
     requestID, err := client.Email.Send(context.Background(), zohocpaas.Email{
         From:    zohocpaas.Address{Address: "noreply@example.com", Name: "Example"},
@@ -49,8 +53,61 @@ func main() {
 ```
 
 Replace the example addresses and use a verified sender domain. Reuse the client across goroutines.
-Passing `nil` selects an HTTP client with a 10-second timeout. Supply your own `*http.Client` to
-configure timeouts, proxies, or a custom transport. Each request honors its context.
+Each request honors its context.
+
+### HTTP client
+
+The SDK always builds the initial request with HTTPS. What happens after a 3xx response is up to the
+HTTP client.
+
+Passing `nil` selects an HTTP client with a 10-second timeout that does not follow redirects. A 3xx
+response is returned as an `APIError` with its status and `Location` header, so the email never goes
+to another URL unnoticed.
+
+Pass your own `*http.Client` to configure timeouts, proxies, or a custom transport. The SDK uses it as
+it is and changes none of its settings: its redirect policy, transport, timeout, and cookie jar
+apply. Your client therefore controls every request after the initial one. A client without
+`CheckRedirect` follows redirects, as any `http.Client` does, also to another host or to a plain
+HTTP URL. To keep the behavior of the default client, set it yourself:
+
+```go
+httpClient := &http.Client{
+    Timeout:       30 * time.Second,
+    CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
+```
+
+### Configuration checks
+
+`New` checks the host and the API key before it returns a client, so that a wrong value shows at
+startup rather than on the first send. It ignores whitespace around both values, as in values read
+from a file or an environment variable. It neither resolves the host nor contacts the API: a host
+that cannot be reached or a key that Zoho rejects shows only on the first request.
+
+| `New` accepts | Example | Base URL |
+| --- | --- | --- |
+| A host name, including a custom domain | `cpaas.zoho.eu`, `mail-api.example.org` | `https://cpaas.zoho.eu` |
+| An https URL without a path | `https://cpaas.zoho.eu` | `https://cpaas.zoho.eu` |
+| Either form with a single trailing slash, which is optional | `cpaas.zoho.eu/`, `https://cpaas.zoho.eu/` | `https://cpaas.zoho.eu` |
+| An IPv4 address or a bracketed IPv6 address | `192.0.2.10`, `[2001:db8::1]` | `https://[2001:db8::1]` |
+| An explicit port from 1 to 65535 | `127.0.0.1:8443` | `https://127.0.0.1:8443` |
+
+| `New` rejects | Example |
+| --- | --- |
+| An empty host name | `""`, `:443`, `https://` |
+| An empty port or one outside 1 to 65535 | `example.org:`, `example.org:0`, `example.org:65536` |
+| A scheme other than https | `http://cpaas.zoho.eu` |
+| User information | `user:secret@cpaas.zoho.eu` |
+| A path other than a single trailing slash, including the API version | `cpaas.zoho.eu/v1.1`, `cpaas.zoho.eu//` |
+| A query or a fragment | `cpaas.zoho.eu?region=eu`, `cpaas.zoho.eu#top` |
+| Anything else that is not a host with an optional port | `2001:db8::1` without brackets, `cpaas zoho.eu` |
+| An empty API key, or one that is only the `Zoho-enczapikey` prefix | `""`, `Zoho-enczapikey` |
+| An API key with control characters | A key with a line break in the middle |
+
+The error matches `ErrInvalidConfig`. It is not a `RequestError`, because no request exists yet. Its
+text names the rule that the value breaks, never the value, and wraps no parsing error that could
+quote it. It can be logged as is, for example
+`zohocpaas: invalid configuration: host must not include user information`.
 
 ### Acceptance and delivery
 
@@ -102,7 +159,8 @@ The client omits empty optional fields. See the [Send Email API](https://www.zoh
 
 ## Handle errors and retries
 
-Every failed `client.Email.Send` and `client.Email.SendWithResponse` returns a `*RequestError`. Its `Channel` field identifies
+`New` reports a wrong host or API key with `ErrInvalidConfig`, as described in
+[Configuration checks](#configuration-checks). Every failed `client.Email.Send` and `client.Email.SendWithResponse` returns a `*RequestError`. Its `Channel` field identifies
 the originating service (`ChannelEmail`), even if validation fails before the HTTP request
 starts. Its `Err` field holds the cause. Use `errors.Is` and `errors.AsType` directly on the
 returned error. Both follow the error chain automatically.
@@ -451,6 +509,25 @@ The payloads are synthetic: example.com addresses, documentation IP addresses, a
 identifiers. Every call returns a new slice that the test may change, for example with
 `bytes.Replace`. Sign the body after changing it. To test tampered requests, send a changed body
 with the original signature or sign with another key. Tests can sign payloads of their own as well.
+
+## Test code that sends email
+
+The SDK always builds the initial request with HTTPS. To send to a test server, start it with
+`httptest.NewTLSServer` and pass its URL and `srv.Client()`, which trusts the server's certificate:
+
+```go
+srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+    w.WriteHeader(http.StatusCreated)
+    _, _ = io.WriteString(w, `{"request_id":"test-request"}`)
+}))
+defer srv.Close()
+
+client, err := zohocpaas.New(srv.URL, "test-api-key", srv.Client())
+```
+
+A server from `httptest.NewServer` speaks plain HTTP, and `New` rejects its `http://` URL. To test
+without a server, pass an `*http.Client` whose `Transport` answers the request itself. No connection
+is made, so any valid host, such as `cpaas.zoho.eu`, works.
 
 ## Responsibilities
 

@@ -66,8 +66,19 @@ func newResponseServer(t *testing.T, status int, header http.Header, body string
 	return srv
 }
 
-func newTestClient(srv *httptest.Server) *zohocpaas.Client {
-	return zohocpaas.New(srv.URL, testAPIKey, srv.Client())
+func newTestClient(t *testing.T, srv *httptest.Server) *zohocpaas.Client {
+	t.Helper()
+	return mustNew(t, srv.URL, testAPIKey, srv.Client())
+}
+
+// mustNew returns the client that New returns and fails the test if New returns an error.
+func mustNew(t *testing.T, host, apiKey string, httpClient *http.Client) *zohocpaas.Client {
+	t.Helper()
+	client, err := zohocpaas.New(host, apiKey, httpClient)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return client
 }
 
 // testEmail is a valid email whose address must not appear in an error.
@@ -98,7 +109,7 @@ func TestNewAcceptsAPIKeyWithOrWithoutPrefix(t *testing.T) {
 	} {
 		var got string
 		srv := newTestServer(t, http.StatusCreated, "", func(r receivedRequest) { got = r.authorization })
-		client := zohocpaas.New(srv.URL, key, srv.Client())
+		client := mustNew(t, srv.URL, key, srv.Client())
 		if _, err := client.Email.Send(t.Context(), testEmail); err != nil {
 			t.Fatalf("key %q: Send: %v", key, err)
 		}
@@ -108,33 +119,184 @@ func TestNewAcceptsAPIKeyWithOrWithoutPrefix(t *testing.T) {
 	}
 }
 
-func TestNewTrimsTrailingSlashFromBaseURL(t *testing.T) {
-	var got string
-	srv := newTestServer(t, http.StatusCreated, "", func(r receivedRequest) { got = r.path })
+// createdTransport records the URL of each request and responds with 201 Created.
+func createdTransport(urls *[]string) http.RoundTripper {
+	return roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		*urls = append(*urls, r.URL.String())
+		return &http.Response{StatusCode: http.StatusCreated, Body: http.NoBody}, nil
+	})
+}
 
-	client := zohocpaas.New(srv.URL+"/", testAPIKey, srv.Client())
-	if _, err := client.Email.Send(t.Context(), testEmail); err != nil {
-		t.Fatalf("Send: %v", err)
+func TestNewNormalizesHost(t *testing.T) {
+	// The Agent's SMTP/API tab shows the host only; an https URL without a path names the same host. Whitespace
+	// around the value, as in a value read from a file, is ignored.
+	const zoho = "https://cpaas.zoho.eu/v1.1/email"
+	tests := []struct{ host, url string }{
+		{"cpaas.zoho.eu", zoho},
+		{"https://cpaas.zoho.eu", zoho},
+		{"HTTPS://cpaas.zoho.eu/", zoho},
+		{"cpaas.zoho.eu/", zoho},
+		{" cpaas.zoho.eu\n", zoho},
+		{"mail-api.example.org", "https://mail-api.example.org/v1.1/email"},
+		{"cpaas.zoho.eu:1", "https://cpaas.zoho.eu:1/v1.1/email"},
+		{"https://cpaas.zoho.eu:65535", "https://cpaas.zoho.eu:65535/v1.1/email"},
+		{"192.0.2.10:8443", "https://192.0.2.10:8443/v1.1/email"},
+		{"[2001:db8::1]", "https://[2001:db8::1]/v1.1/email"},
+		{"https://[2001:db8::1]:8443", "https://[2001:db8::1]:8443/v1.1/email"},
+		{"[fe80::1%25en0]:8443", "https://[fe80::1%25en0]:8443/v1.1/email"},
 	}
-	if got != "/v1.1/email" {
-		t.Errorf("path = %q, want /v1.1/email", got)
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			var urls []string
+			client := mustNew(t, tt.host, testAPIKey, &http.Client{Transport: createdTransport(&urls)})
+			if _, err := client.Email.Send(t.Context(), testEmail); err != nil {
+				t.Fatalf("Send: %v", err)
+			}
+			if want := []string{tt.url}; !slices.Equal(urls, want) {
+				t.Errorf("URLs = %q, want %q", urls, want)
+			}
+		})
 	}
 }
 
-func TestNewWithNilHTTPClientUsesDefaultClient(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+// assertConfigError fails the test unless New returned no client and an error with the text want that matches
+// ErrInvalidConfig only. The text names the rule that the value breaks, never the value, so it is safe to log.
+func assertConfigError(t *testing.T, client *zohocpaas.Client, err error, want string) {
+	t.Helper()
+	if client != nil {
+		t.Errorf("New returned a client with error %v", err)
+	}
+	if !errors.Is(err, zohocpaas.ErrInvalidConfig) {
+		t.Errorf("error = %v, want ErrInvalidConfig", err)
+		return
+	}
+	if err.Error() != want {
+		t.Errorf("error = %q, want %q", err, want)
+	}
+	if got := zohocpaas.SafeError(err); got != want {
+		t.Errorf("SafeError = %q, want %q", got, want)
+	}
+	// The error wraps the sentinel itself and nothing else, such as a URL parsing error that quotes the value.
+	if got := errors.Unwrap(err); !errors.Is(got, zohocpaas.ErrInvalidConfig) || got.Error() != zohocpaas.ErrInvalidConfig.Error() {
+		t.Errorf("errors.Unwrap = %v, want ErrInvalidConfig", got)
+	}
+	if _, ok := errors.AsType[*url.Error](err); ok {
+		t.Errorf("error = %v holds a *url.Error", err)
+	}
+	// New sends no request, so its error belongs to no channel and to no request category.
+	if _, ok := errors.AsType[*zohocpaas.RequestError](err); ok {
+		t.Errorf("error = %v is a *RequestError", err)
+	}
+	for _, category := range []error{zohocpaas.ErrValidation, zohocpaas.ErrTransport} {
+		if errors.Is(err, category) {
+			t.Errorf("error = %v matches %v", err, category)
+		}
+	}
+}
+
+func TestNewRejectsInvalidHost(t *testing.T) {
+	const (
+		prefix    = "zohocpaas: invalid configuration: "
+		noName    = prefix + "host name is empty"
+		noPort    = prefix + "port is empty"
+		portRange = prefix + "port must be between 1 and 65535"
+		scheme    = prefix + "scheme must be https"
+		userinfo  = prefix + "host must not include user information"
+		path      = prefix + "host must not include a path; the client adds the API version"
+		query     = prefix + "host must not include a query or fragment"
+		invalid   = prefix + "host must be a host name or IP address with an optional port, such as cpaas.zoho.eu"
+	)
+	tests := []struct{ host, want string }{
+		{"", noName},
+		{" \t\n", noName},
+		{"https://", noName},
+		{":443", noName},
+		{"https://:443", noName},
+		{"example.org:", noPort},
+		{"https://[2001:db8::1]:", noPort},
+		{"example.org:0", portRange},
+		{"example.org:65536", portRange},
+		{"https://example.org:99999999999999999999", portRange},
+		{"http://cpaas.zoho.eu", scheme},
+		{"HTTP://cpaas.zoho.eu", scheme},
+		{"ftp://cpaas.zoho.eu", scheme},
+		{"user:secret@cpaas.zoho.eu", userinfo},
+		{"https://user@cpaas.zoho.eu", userinfo},
+		{"cpaas.zoho.eu/v1.1", path},
+		{"https://cpaas.zoho.eu/v1.1/email", path},
+		{"cpaas.zoho.eu//", path},
+		{"cpaas.zoho.eu?region=eu", query},
+		{"cpaas.zoho.eu?", query},
+		{"https://cpaas.zoho.eu#section", query},
+		{"cpaas.zoho.eu#", query},
+		{"cpaas zoho.eu", invalid},
+		{"cpaas.zoho.eu:https", invalid},
+		{"cpaas.zoho.eu:-1", invalid},
+		{"2001:db8::1", invalid},
+		{"https:cpaas.zoho.eu", invalid},
+		{"cpaas.zoho.eu/login?next=https://example.org", invalid},
+	}
+	for _, tt := range tests {
+		t.Run(tt.host, func(t *testing.T) {
+			client, err := zohocpaas.New(tt.host, testAPIKey, nil)
+			assertConfigError(t, client, err, tt.want)
+		})
+	}
+}
+
+func TestNewKeepsRedirectPolicyOfSuppliedClient(t *testing.T) {
+	// srv.Client() has no CheckRedirect, so it follows redirects as any http.Client does. The SDK leaves that to the
+	// caller's client.
+	var (
+		mu    sync.Mutex
+		paths []string
+	)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path != "/moved" {
+			http.Redirect(w, r, "/moved", http.StatusTemporaryRedirect)
+			return
+		}
 		w.WriteHeader(http.StatusCreated)
-		_, _ = io.WriteString(w, `{"request_id":"req-1"}`)
+		_, _ = io.WriteString(w, `{"request_id":"req-moved"}`)
 	}))
 	t.Cleanup(srv.Close)
 
-	client := zohocpaas.New(srv.URL, testAPIKey, nil)
-	requestID, err := client.Email.Send(t.Context(), testEmail)
+	requestID, err := newTestClient(t, srv).Email.Send(t.Context(), testEmail)
 	if err != nil {
 		t.Fatalf("Send: %v", err)
 	}
-	if requestID != "req-1" {
-		t.Errorf("request ID = %q, want req-1", requestID)
+	if requestID != "req-moved" {
+		t.Errorf("request ID = %q, want req-moved", requestID)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"/v1.1/email", "/moved"}; !slices.Equal(paths, want) {
+		t.Errorf("paths = %q, want %q", paths, want)
+	}
+}
+
+func TestNewRejectsInvalidAPIKey(t *testing.T) {
+	const (
+		empty   = "zohocpaas: invalid configuration: API key is empty"
+		control = "zohocpaas: invalid configuration: API key contains control characters"
+	)
+	tests := []struct{ key, want string }{
+		{"", empty},
+		{" \r\n", empty},
+		{"Zoho-enczapikey", empty},
+		{"zoho-enczapikey \t", empty},
+		{"secret\nkey", control},
+		{"Zoho-enczapikey secret\x00key", control},
+		{"secret\x7fkey", control},
+	}
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%q", tt.key), func(t *testing.T) {
+			client, err := zohocpaas.New("cpaas.zoho.eu", tt.key, nil)
+			assertConfigError(t, client, err, tt.want)
+		})
 	}
 }
 
@@ -142,7 +304,7 @@ func TestClientSetsRequestHeaders(t *testing.T) {
 	var got receivedRequest
 	srv := newTestServer(t, http.StatusCreated, "", func(r receivedRequest) { got = r })
 
-	if _, err := newTestClient(srv).Email.Send(t.Context(), testEmail); err != nil {
+	if _, err := newTestClient(t, srv).Email.Send(t.Context(), testEmail); err != nil {
 		t.Fatalf("Send: %v", err)
 	}
 	if got.method != http.MethodPost {
@@ -162,7 +324,7 @@ func TestClientAcceptsAny2xxStatus(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusCreated, http.StatusAccepted} {
 		for _, body := range []string{"", "not JSON", `{"request_id": 42}`} {
 			srv := newTestServer(t, status, body, nil)
-			client := newTestClient(srv)
+			client := newTestClient(t, srv)
 			requestID, err := client.Email.Send(t.Context(), testEmail)
 			if err != nil {
 				t.Errorf("status %d, body %q: %v", status, body, err)
@@ -190,7 +352,7 @@ func TestClientTransportError(t *testing.T) {
 	baseURL, httpClient := srv.URL, srv.Client()
 	srv.Close() // Nothing listens any more.
 
-	client := zohocpaas.New(baseURL, testAPIKey, httpClient)
+	client := mustNew(t, baseURL, testAPIKey, httpClient)
 	_, err := client.Email.Send(t.Context(), testEmail)
 	assertEmailRequestError(t, err)
 	if !errors.Is(err, zohocpaas.ErrTransport) {
@@ -225,7 +387,7 @@ func TestClientHonorsContextCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err := newTestClient(srv).Email.Send(ctx, testEmail)
+	_, err := newTestClient(t, srv).Email.Send(ctx, testEmail)
 	assertEmailRequestError(t, err)
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, zohocpaas.ErrTransport) {
 		t.Fatalf("error = %v, want context.Canceled and ErrTransport", err)
@@ -237,21 +399,20 @@ func TestClientHonorsContextDeadline(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
 	defer cancel()
 
-	_, err := newTestClient(srv).Email.Send(ctx, testEmail)
+	_, err := newTestClient(t, srv).Email.Send(ctx, testEmail)
 	assertEmailRequestError(t, err)
 	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, zohocpaas.ErrTransport) {
 		t.Fatalf("error = %v, want context.DeadlineExceeded and ErrTransport", err)
 	}
 }
 
-func TestClientRejectsInvalidBaseURL(t *testing.T) {
-	client := zohocpaas.New("https://exa mple.com/%zz", testAPIKey, nil)
-	_, err := client.Email.Send(t.Context(), testEmail)
+func TestClientRejectsNilContext(t *testing.T) {
+	var ctx context.Context // nil, which http.NewRequestWithContext rejects.
+	_, err := noRequestClient(t).Email.Send(ctx, testEmail)
 	assertEmailRequestError(t, err)
 	if !errors.Is(err, zohocpaas.ErrValidation) {
 		t.Fatalf("error = %v, want ErrValidation", err)
 	}
-	assertNoSensitiveData(t, err, "exa mple", "%zz")
 }
 
 func TestClientLimitsResponseBodySize(t *testing.T) {
@@ -259,7 +420,7 @@ func TestClientLimitsResponseBodySize(t *testing.T) {
 	body := `{"error":{"code":"TM_3201","message":"` + strings.Repeat("x", 128<<10) + `"}}`
 	srv := newTestServer(t, http.StatusBadRequest, body, nil)
 
-	_, err := newTestClient(srv).Email.Send(t.Context(), testEmail)
+	_, err := newTestClient(t, srv).Email.Send(t.Context(), testEmail)
 	apiErr, ok := errors.AsType[*zohocpaas.APIError](err)
 	if !ok {
 		t.Fatalf("error = %v, want an *APIError", err)
@@ -284,7 +445,7 @@ func TestClientKeepsResponseBodyUpToLimit(t *testing.T) {
 				var raw []byte
 				var truncated bool
 				var readErr error
-				resp, err := newTestClient(srv).Email.SendWithResponse(t.Context(), testEmail)
+				resp, err := newTestClient(t, srv).Email.SendWithResponse(t.Context(), testEmail)
 				if apiErr, ok := errors.AsType[*zohocpaas.APIError](err); ok {
 					raw, truncated, readErr = apiErr.Raw, apiErr.Truncated, apiErr.ReadErr
 				} else if err == nil {
@@ -337,7 +498,7 @@ func TestClientCopiesResponseHeaders(t *testing.T) {
 	for _, status := range []int{http.StatusCreated, http.StatusTooManyRequests} {
 		t.Run(http.StatusText(status), func(t *testing.T) {
 			header := http.Header{"Retry-After": {"30"}, "X-Values": {"a", "b"}}
-			client := zohocpaas.New("https://example.com", testAPIKey, &http.Client{Transport: headerTransport{status, header}})
+			client := mustNew(t, "example.com", testAPIKey, &http.Client{Transport: headerTransport{status, header}})
 			resp, err := client.Email.SendWithResponse(t.Context(), testEmail)
 			var got http.Header
 			if apiErr, ok := errors.AsType[*zohocpaas.APIError](err); ok {
@@ -366,14 +527,15 @@ func TestClientCopiesResponseHeaders(t *testing.T) {
 func TestClientKeepsBodyReadBeforeError(t *testing.T) {
 	cause := errors.New("connection reset while reading the body")
 	const partial = `{"request_id":"req-1","mess`
-	newClient := func(status int) *zohocpaas.Client {
-		return zohocpaas.New("https://example.com", testAPIKey,
+	newClient := func(t *testing.T, status int) *zohocpaas.Client {
+		t.Helper()
+		return mustNew(t, "example.com", testAPIKey,
 			&http.Client{Transport: failingBodyTransport{status: status, data: partial, err: cause}})
 	}
 
 	t.Run("2xx", func(t *testing.T) {
 		// The API accepted the email. An error would invite a second send, so the read error is only reported.
-		resp, err := newClient(http.StatusCreated).Email.SendWithResponse(t.Context(), testEmail)
+		resp, err := newClient(t, http.StatusCreated).Email.SendWithResponse(t.Context(), testEmail)
 		if err != nil {
 			t.Fatalf("SendWithResponse: %v", err)
 		}
@@ -387,7 +549,7 @@ func TestClientKeepsBodyReadBeforeError(t *testing.T) {
 			t.Errorf("status = %d, request ID = %q, want 201 and no ID from an incomplete body",
 				resp.StatusCode, resp.RequestID)
 		}
-		if _, err := newClient(http.StatusCreated).Email.Send(t.Context(), testEmail); err != nil {
+		if _, err := newClient(t, http.StatusCreated).Email.Send(t.Context(), testEmail); err != nil {
 			t.Errorf("Send: %v", err)
 		}
 	})
@@ -395,7 +557,7 @@ func TestClientKeepsBodyReadBeforeError(t *testing.T) {
 	t.Run("2xx with a complete body", func(t *testing.T) {
 		// A read error after the last byte of the JSON costs nothing that the SDK decodes, so the request ID stays,
 		// as Send has always returned it.
-		client := zohocpaas.New("https://example.com", testAPIKey, &http.Client{
+		client := mustNew(t, "example.com", testAPIKey, &http.Client{
 			Transport: failingBodyTransport{status: http.StatusCreated, data: `{"request_id":"req-1"}`, err: cause},
 		})
 		resp, err := client.Email.SendWithResponse(t.Context(), testEmail)
@@ -410,7 +572,7 @@ func TestClientKeepsBodyReadBeforeError(t *testing.T) {
 	t.Run("2xx with a body of exactly the limit", func(t *testing.T) {
 		// The error ends the body exactly at the limit: it is not cut off at the limit but incomplete.
 		data := strings.Repeat("x", responseBodyLimit)
-		client := zohocpaas.New("https://example.com", testAPIKey, &http.Client{
+		client := mustNew(t, "example.com", testAPIKey, &http.Client{
 			Transport: failingBodyTransport{status: http.StatusCreated, data: data, err: cause},
 		})
 		resp, err := client.Email.SendWithResponse(t.Context(), testEmail)
@@ -424,7 +586,7 @@ func TestClientKeepsBodyReadBeforeError(t *testing.T) {
 	})
 
 	t.Run("non-2xx", func(t *testing.T) {
-		_, err := newClient(http.StatusServiceUnavailable).Email.SendWithResponse(t.Context(), testEmail)
+		_, err := newClient(t, http.StatusServiceUnavailable).Email.SendWithResponse(t.Context(), testEmail)
 		assertEmailRequestError(t, err)
 		apiErr, ok := errors.AsType[*zohocpaas.APIError](err)
 		if !ok {
@@ -461,7 +623,7 @@ func TestClientIsSafeForConcurrentUse(t *testing.T) {
 	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
-	client := newTestClient(srv)
+	client := newTestClient(t, srv)
 
 	const senders = 32
 	var (
@@ -495,7 +657,7 @@ func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 
 func TestTransportErrorPreservesCause(t *testing.T) {
 	cause := errors.New("custom transport failure")
-	client := zohocpaas.New("https://example.com", testAPIKey, &http.Client{Transport: failingTransport{cause}})
+	client := mustNew(t, "example.com", testAPIKey, &http.Client{Transport: failingTransport{cause}})
 	_, err := client.Email.Send(t.Context(), testEmail)
 	assertEmailRequestError(t, err)
 	if !errors.Is(err, zohocpaas.ErrTransport) || !errors.Is(err, cause) {

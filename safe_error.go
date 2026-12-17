@@ -80,7 +80,7 @@ func describe(err error) string {
 		return withoutPrefix(local)
 	}
 	// ErrTransport is described above.
-	for _, sentinel := range []error{ErrValidation, ErrInvalidSignature, ErrInvalidPayload, ErrDuplicateIdempotencyKey} {
+	for _, sentinel := range []error{ErrValidation, ErrInvalidSignature, ErrInvalidPayload, ErrInvalidConfig, ErrDuplicateIdempotencyKey} {
 		if errors.Is(err, sentinel) {
 			return withoutPrefix(sentinel)
 		}
