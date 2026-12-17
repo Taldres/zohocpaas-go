@@ -2,6 +2,8 @@ package zohocpaas
 
 import (
 	"encoding/json"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -25,12 +27,20 @@ const (
 // EmailEvent contains everything that an email event reports: the email it is about and the details of its event
 // type. Of Bounce, Delivery, Engagement and SpamComplaint, only the one that belongs to the event type is set.
 type EmailEvent struct {
-	// Recipient is the address that the event is about. It is empty when the payload does not identify a single
-	// recipient.
+	// Recipient is the address that the event is about: the address that the details of the event name or, if they
+	// name none, the only recipient of the email. RecipientSource tells which. Recipient is empty when the payload does
+	// not identify a single recipient, when a field that could name it cannot be read, or when its fields name
+	// different addresses. Which sources suffice for an action, such as suppressing the address, is the application's
+	// decision.
 	Recipient string
-	// Time is the event timestamp, falling back to the email processing time.
-	// It is the zero value if both timestamps are missing.
+	// RecipientSource tells where Recipient comes from. It is [RecipientSourceUnknown] when Recipient is empty.
+	RecipientSource RecipientSource
+	// Time is the event timestamp, falling back to the email processing time when the event names none. TimeSource
+	// tells which. Time is the zero value if both timestamps are missing or the event timestamp cannot be read. Which
+	// sources suffice for an action is the application's decision.
 	Time time.Time
+	// TimeSource tells where Time comes from. It is [TimeSourceUnknown] when Time is the zero value.
+	TimeSource TimeSource
 	// Info describes the email.
 	Info EmailInfo
 	// Bounce holds the details of a hard or soft bounce.
@@ -42,6 +52,36 @@ type EmailEvent struct {
 	// SpamComplaint holds the details of a spam complaint.
 	SpamComplaint *EmailSpamComplaint
 }
+
+// RecipientSource tells where [EmailEvent.Recipient] comes from: whether the event states the address itself or the
+// SDK derives it from the recipients of the email. It deliberately does not tell which field of the details states the
+// address: the event type determines the field, and fields that name the same address still make one statement of the
+// event.
+type RecipientSource string
+
+const (
+	// RecipientSourceUnknown is the zero value. The event has no recipient.
+	RecipientSourceUnknown RecipientSource = ""
+	// RecipientSourceEvent reports that the details of the event name the recipient: in recipient, in
+	// bounced_recipient, or in a to list of exactly one address, as a spam complaint carries it.
+	RecipientSourceEvent RecipientSource = "event"
+	// RecipientSourceSingleRecipient reports that the details of the event name no recipient, and that the recipient
+	// is the only address in the to, cc and bcc lists of the email together.
+	RecipientSourceSingleRecipient RecipientSource = "single_recipient"
+)
+
+// TimeSource tells where [EmailEvent.Time] comes from.
+type TimeSource string
+
+const (
+	// TimeSourceUnknown is the zero value. The event has no time.
+	TimeSourceUnknown TimeSource = ""
+	// TimeSourceEvent reports that the time is the time of the event that its details name.
+	TimeSourceEvent TimeSource = "event"
+	// TimeSourceProcessed reports that the details of the event name no time, or an empty or zero one, and that the
+	// time is when Zoho processed the email, [EmailInfo.ProcessedAt].
+	TimeSourceProcessed TimeSource = "processed"
+)
 
 // EmailInfo describes the email that an event is about, as the payload's email_info does. A field that the payload
 // omits is the zero value.
@@ -149,219 +189,217 @@ func emailEventType(name string) (EventType, bool) {
 }
 
 // Read only the channel marker so new event types can use a different payload shape.
-func hasEmailInfo(message json.RawMessage) bool {
-	var m struct {
-		EmailInfo *struct {
-			Object string `json:"object"`
-		} `json:"email_info"`
+func hasEmailInfo(message map[string]json.RawMessage) bool {
+	var info *struct {
+		Object string `json:"object"`
 	}
-	if json.Unmarshal(message, &m) != nil || m.EmailInfo == nil {
+	if json.Unmarshal(message["email_info"], &info) != nil || info == nil {
 		return false
 	}
-	return m.EmailInfo.Object == "" || m.EmailInfo.Object == "email"
+	return info.Object == "" || info.Object == "email"
 }
 
-// emailMessage is the event_message of an email event.
-type emailMessage struct {
-	EmailInfo *emailInfo      `json:"email_info"`
-	EventData json.RawMessage `json:"event_data"`
-}
+const (
+	infoPath    = "event_message.email_info"
+	dataPath    = "event_message.event_data"
+	detailsPath = "event_message.event_data.details"
+)
 
-type emailInfo struct {
-	Subject         string           `json:"subject"`
-	From            emailAddress     `json:"from"`
-	To              []emailRecipient `json:"to"`
-	Cc              []emailRecipient `json:"cc"`
-	Bcc             []emailRecipient `json:"bcc"`
-	ReplyTo         []emailAddress   `json:"reply_to"`
-	BounceAddress   string           `json:"bounce_address"`
-	ClientReference string           `json:"client_reference"`
-	EmailReference  string           `json:"email_reference"`
-	Tag             string           `json:"tag"`
-	RemoteIP        string           `json:"remote_ip"`
-	ProcessedTime   string           `json:"processed_time"`
-	SMTPTrigger     bool             `json:"is_smtp_trigger"`
-	Synced          bool             `json:"is_synced"`
-}
-
-// emailEventDetails holds the details of every email event; each event type fills some of the fields.
-type emailEventDetails struct {
-	Time              string `json:"time"`
-	Recipient         string `json:"recipient"`
-	BouncedRecipient  string `json:"bounced_recipient"`
-	Reason            string `json:"reason"`
-	DiagnosticMessage string `json:"diagnostic_message"`
-	Status            string `json:"status"`
-
-	ClickedLink     string       `json:"clicked_link"`
-	UserAgent       string       `json:"user_agent"`
-	EmailClient     softwareInfo `json:"email_client"`
-	Browser         softwareInfo `json:"browser"`
-	OperatingSystem softwareInfo `json:"operating_system"`
-	Device          softwareInfo `json:"device"`
-	Location        ipLocation   `json:"ip_location_info"`
-	ModifiedTime    string       `json:"modified_time"`
-
-	// To lists the recipients of a spam complaint.
-	To         []string `json:"to"`
-	From       string   `json:"from"`
-	ReturnPath string   `json:"returnPath"`
-	FBLFrom    string   `json:"fblFrom"`
-	IP         string   `json:"ip"`
-}
-
-// softwareInfo has the fields of SoftwareInfo, so that it converts to it.
-type softwareInfo struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
-
-// ipLocation has the fields of IPLocation, so that it converts to it.
-type ipLocation struct {
-	IP          string `json:"ip_address"`
-	City        string `json:"city"`
-	Region      string `json:"region"`
-	PostalCode  string `json:"zipcode"`
-	CountryCode string `json:"country_code"`
-	CountryName string `json:"country_name"`
-	Latitude    string `json:"latitude"`
-	Longitude   string `json:"longitude"`
-	TimeZone    string `json:"time_zone"`
-}
-
-func parseEmailEvent(eventType EventType, message json.RawMessage) (*EmailEvent, error) {
-	var m emailMessage
-	if json.Unmarshal(message, &m) != nil {
-		return nil, payloadError("event_message is not an email event")
-	}
-	if m.EmailInfo == nil {
-		return nil, payloadError("email_info is missing")
-	}
-	var d emailEventDetails
-	if err := eventDetails(m.EventData, &d); err != nil {
-		return nil, err
-	}
-	info := m.EmailInfo
-	processed, err := parseEventTime(info.ProcessedTime, "processed time")
+// parseEmailEvent reads the email event of message field by field. It fails only when event_data or details hold
+// several values, which one event cannot.
+func parseEmailEvent(r *payloadReader, eventType EventType, message map[string]json.RawMessage) (*EmailEvent, error) {
+	info := r.requiredObject(message["email_info"], infoPath)
+	dataValue, err := single(message, "event_message", "event_data")
 	if err != nil {
 		return nil, err
 	}
-	at, err := parseEventTime(d.Time, "event time")
-	if err != nil {
-		return nil, err
-	}
-	if at.IsZero() {
-		at = processed
-	}
-
-	event := &EmailEvent{
-		Recipient: d.recipient(info),
-		Time:      at,
-		Info: EmailInfo{
-			Subject:         info.Subject,
-			From:            Address(info.From),
-			To:              recipientAddresses(info.To),
-			Cc:              recipientAddresses(info.Cc),
-			Bcc:             recipientAddresses(info.Bcc),
-			ReplyTo:         addresses(info.ReplyTo),
-			BounceAddress:   info.BounceAddress,
-			ClientReference: info.ClientReference,
-			EmailReference:  info.EmailReference,
-			Tag:             info.Tag,
-			RemoteIP:        info.RemoteIP,
-			ProcessedAt:     processed,
-			SentViaSMTP:     info.SMTPTrigger,
-			Synced:          info.Synced,
-		},
-	}
-	switch eventType {
-	case EventEmailHardBounce, EventEmailSoftBounce:
-		event.Bounce = &EmailBounce{Reason: d.Reason, DiagnosticMessage: d.DiagnosticMessage}
-	case EventEmailDelivered:
-		event.Delivery = &EmailDelivery{Status: d.Status}
-	case EventEmailOpen, EventEmailLinkClick:
-		modified, err := parseEventTime(d.ModifiedTime, "modified time")
+	var details map[string]json.RawMessage
+	if data := r.requiredObject(dataValue, dataPath); data != nil {
+		detailsValue, err := single(data, dataPath, "details")
 		if err != nil {
 			return nil, err
 		}
-		event.Engagement = &EmailEngagement{
-			ClickedLink:     d.ClickedLink,
-			UserAgent:       d.UserAgent,
-			EmailClient:     SoftwareInfo(d.EmailClient),
-			Browser:         SoftwareInfo(d.Browser),
-			OperatingSystem: SoftwareInfo(d.OperatingSystem),
-			DeviceType:      d.Device.Name,
-			Location:        IPLocation(d.Location),
-			ModifiedAt:      modified,
-		}
+		details = r.requiredObject(detailsValue, detailsPath)
+	}
+
+	emailInfo, recipientsRead := readEmailInfo(r, info)
+	event := &EmailEvent{Info: emailInfo}
+	event.Recipient, event.RecipientSource = readRecipient(r, details, emailInfo, recipientsRead)
+	event.Time, event.TimeSource = readTime(r, details, emailInfo.ProcessedAt)
+
+	switch eventType {
+	case EventEmailHardBounce, EventEmailSoftBounce:
+		event.Bounce = &EmailBounce{}
+		event.Bounce.Reason, _ = field[string](r, details, detailsPath, "reason")
+		event.Bounce.DiagnosticMessage, _ = field[string](r, details, detailsPath, "diagnostic_message")
+	case EventEmailDelivered:
+		event.Delivery = &EmailDelivery{}
+		event.Delivery.Status, _ = field[string](r, details, detailsPath, "status")
+	case EventEmailOpen, EventEmailLinkClick:
+		event.Engagement = readEngagement(r, details)
 	case EventEmailSpamComplaint:
-		event.SpamComplaint = &EmailSpamComplaint{
-			Recipients:       d.To,
-			From:             d.From,
-			ReturnPath:       d.ReturnPath,
-			FeedbackLoopFrom: d.FBLFrom,
-			IP:               d.IP,
-		}
+		event.SpamComplaint = &EmailSpamComplaint{}
+		c := event.SpamComplaint
+		c.Recipients, _ = nonBlankList(r, details, detailsPath, "to")
+		c.From, _ = field[string](r, details, detailsPath, "from")
+		c.ReturnPath, _ = field[string](r, details, detailsPath, "returnPath")
+		c.FeedbackLoopFrom, _ = field[string](r, details, detailsPath, "fblFrom")
+		c.IP, _ = field[string](r, details, detailsPath, "ip")
 	}
 	return event, nil
 }
 
-// parseEventTime parses a timestamp of the payload; an empty one is the zero value. field names it in the error.
-func parseEventTime(value, field string) (time.Time, error) {
-	if value == "" {
-		return time.Time{}, nil
-	}
-	t, err := time.Parse(time.RFC3339, value)
-	if err != nil {
-		return time.Time{}, payloadError("%s is not in RFC 3339 format", field)
-	}
-	return t, nil
+// readEmailInfo reads info. It reports whether every address of the recipients could be read, which the recipient
+// of an event that names none needs.
+func readEmailInfo(r *payloadReader, info map[string]json.RawMessage) (EmailInfo, bool) {
+	var e EmailInfo
+	e.Subject, _ = field[string](r, info, infoPath, "subject")
+	e.From, _ = readAddress(r, info, infoPath, "from")
+	to, toRead := readAddressList(r, info, "to", "email_address")
+	cc, ccRead := readAddressList(r, info, "cc", "email_address")
+	bcc, bccRead := readAddressList(r, info, "bcc", "email_address")
+	e.To, e.Cc, e.Bcc = to, cc, bcc
+	e.ReplyTo, _ = readAddressList(r, info, "reply_to", "")
+	e.BounceAddress, _ = field[string](r, info, infoPath, "bounce_address")
+	e.ClientReference, _ = field[string](r, info, infoPath, "client_reference")
+	e.EmailReference, _ = field[string](r, info, infoPath, "email_reference")
+	e.Tag, _ = field[string](r, info, infoPath, "tag")
+	e.RemoteIP, _ = field[string](r, info, infoPath, "remote_ip")
+	e.ProcessedAt, _ = timeField(r, info, infoPath, "processed_time")
+	e.SentViaSMTP, _ = field[bool](r, info, infoPath, "is_smtp_trigger")
+	e.Synced, _ = field[bool](r, info, infoPath, "is_synced")
+	return e, toRead && ccRead && bccRead
 }
 
-// addresses returns list as Address values, or nil when it is empty.
-func addresses(list []emailAddress) []Address {
-	if len(list) == 0 {
-		return nil
+// readAddressList reads the list of addresses key of info address by address. In the lists of recipients each address
+// is wrapped in the object wrapper. It reports false when an address, not only a name, could not be read; an entry
+// that is not an object is left out.
+func readAddressList(r *payloadReader, info map[string]json.RawMessage, key, wrapper string) ([]Address, bool) {
+	entries, read := field[[]json.RawMessage](r, info, infoPath, key)
+	at := join(infoPath, key)
+	var list []Address
+	for _, entry := range entries {
+		var object map[string]json.RawMessage
+		if json.Unmarshal(entry, &object) != nil || object == nil {
+			r.mark(at)
+			read = false
+			continue
+		}
+		var a Address
+		var addressRead bool
+		if wrapper == "" {
+			a, addressRead = addressIn(r, object, at)
+		} else {
+			a, addressRead = readAddress(r, object, at, wrapper)
+		}
+		read = read && addressRead
+		list = append(list, a)
 	}
-	out := make([]Address, len(list))
-	for i, a := range list {
-		out[i] = Address(a)
-	}
-	return out
+	return list, read
 }
 
-// recipientAddresses returns the addresses of list, or nil when it is empty.
-func recipientAddresses(list []emailRecipient) []Address {
-	if len(list) == 0 {
-		return nil
-	}
-	out := make([]Address, len(list))
-	for i, r := range list {
-		out[i] = Address(r.EmailAddress)
-	}
-	return out
+// readAddress reads the address object key of fields at path, as addressIn does.
+func readAddress(r *payloadReader, fields map[string]json.RawMessage, path, key string) (Address, bool) {
+	object, read := field[map[string]json.RawMessage](r, fields, path, key)
+	a, addressRead := addressIn(r, object, join(path, key))
+	return a, read && addressRead
 }
 
-// recipient returns the address that the details name, or the only recipient of the email if they name none.
-func (d emailEventDetails) recipient(info *emailInfo) string {
-	switch {
-	case d.Recipient != "":
-		return d.Recipient
-	case d.BouncedRecipient != "":
-		return d.BouncedRecipient
-	case len(d.To) == 1:
-		return d.To[0]
-	case len(d.To) > 1:
-		return ""
+// addressIn reads the address and the name of object at path. It reports false when the address could not be read.
+func addressIn(r *payloadReader, object map[string]json.RawMessage, path string) (Address, bool) {
+	address, read := nonBlankField(r, object, path, "address")
+	name, _ := field[string](r, object, path, "name")
+	return Address{Address: address, Name: name}, read
+}
+
+func readEngagement(r *payloadReader, details map[string]json.RawMessage) *EmailEngagement {
+	e := &EmailEngagement{}
+	e.ClickedLink, _ = field[string](r, details, detailsPath, "clicked_link")
+	e.UserAgent, _ = field[string](r, details, detailsPath, "user_agent")
+	e.EmailClient = readSoftware(r, details, "email_client")
+	e.Browser = readSoftware(r, details, "browser")
+	e.OperatingSystem = readSoftware(r, details, "operating_system")
+	e.DeviceType = readSoftware(r, details, "device").Name
+	e.ModifiedAt, _ = timeField(r, details, detailsPath, "modified_time")
+
+	location, _ := field[map[string]json.RawMessage](r, details, detailsPath, "ip_location_info")
+	const at = detailsPath + ".ip_location_info"
+	l := &e.Location
+	l.IP, _ = field[string](r, location, at, "ip_address")
+	l.City, _ = field[string](r, location, at, "city")
+	l.Region, _ = field[string](r, location, at, "region")
+	l.PostalCode, _ = field[string](r, location, at, "zipcode")
+	l.CountryCode, _ = field[string](r, location, at, "country_code")
+	l.CountryName, _ = field[string](r, location, at, "country_name")
+	l.Latitude, _ = field[string](r, location, at, "latitude")
+	l.Longitude, _ = field[string](r, location, at, "longitude")
+	l.TimeZone, _ = field[string](r, location, at, "time_zone")
+	return e
+}
+
+func readSoftware(r *payloadReader, details map[string]json.RawMessage, key string) SoftwareInfo {
+	fields, _ := field[map[string]json.RawMessage](r, details, detailsPath, key)
+	at := join(detailsPath, key)
+	var s SoftwareInfo
+	s.Name, _ = field[string](r, fields, at, "name")
+	s.Version, _ = field[string](r, fields, at, "version")
+	return s
+}
+
+// readRecipient returns the address that the details name, or the only recipient of the email if they name none, and
+// where it comes from. It returns no address when a field that could name one cannot be read, or when the fields name
+// different addresses: a guess could name the wrong one. Fields that name different addresses are recorded.
+func readRecipient(
+	r *payloadReader, details map[string]json.RawMessage, info EmailInfo, recipientsRead bool,
+) (string, RecipientSource) {
+	if details == nil {
+		return "", RecipientSourceUnknown
 	}
-	var all []string
-	for _, list := range [][]emailRecipient{info.To, info.Cc, info.Bcc} {
-		for _, r := range list {
-			all = append(all, r.EmailAddress.Address)
+	recipient, recipientRead := nonBlankField(r, details, detailsPath, "recipient")
+	bounced, bouncedRead := nonBlankField(r, details, detailsPath, "bounced_recipient")
+	complained, complainedRead := nonBlankList(r, details, detailsPath, "to")
+	if !recipientRead || !bouncedRead || !complainedRead || len(complained) > 1 {
+		return "", RecipientSourceUnknown
+	}
+	type naming struct{ address, key string }
+	var names []naming
+	if recipient != "" {
+		names = append(names, naming{recipient, "recipient"})
+	}
+	if bounced != "" {
+		names = append(names, naming{bounced, "bounced_recipient"})
+	}
+	if len(complained) == 1 {
+		names = append(names, naming{complained[0], "to"})
+	}
+	if len(names) == 0 {
+		all := slices.Concat(info.To, info.Cc, info.Bcc)
+		if !recipientsRead || len(all) != 1 || all[0].Address == "" {
+			return "", RecipientSourceUnknown
+		}
+		return all[0].Address, RecipientSourceSingleRecipient
+	}
+	for _, n := range names[1:] {
+		if !strings.EqualFold(n.address, names[0].address) {
+			for _, n := range names {
+				r.mark(join(detailsPath, n.key))
+			}
+			return "", RecipientSourceUnknown
 		}
 	}
-	if len(all) == 1 {
-		return all[0]
+	return names[0].address, RecipientSourceEvent
+}
+
+// readTime returns the time of the event that the details name, or the processing time of the email if they name
+// none, and where it comes from. Only a time that is missing falls back; one that could not be read stays unknown.
+func readTime(r *payloadReader, details map[string]json.RawMessage, processed time.Time) (time.Time, TimeSource) {
+	at, ok := timeField(r, details, detailsPath, "time")
+	source := TimeSourceEvent
+	if ok && at.IsZero() && details != nil {
+		at, source = processed, TimeSourceProcessed
 	}
-	return ""
+	if at.IsZero() {
+		return at, TimeSourceUnknown
+	}
+	return at, source
 }

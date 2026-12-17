@@ -1,6 +1,7 @@
 package zohocpaas_test
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -108,6 +109,61 @@ func TestAPIErrorParsesResponseFormats(t *testing.T) {
 			}
 			if errors.Is(err, zohocpaas.ErrTransport) || errors.Is(err, zohocpaas.ErrValidation) {
 				t.Errorf("API error matches another category: %v", err)
+			}
+		})
+	}
+}
+
+func TestAPIErrorKeepsResponse(t *testing.T) {
+	// Header and Raw keep what the typed fields cannot hold. Error summarizes the decoded fields only.
+	tests := []struct {
+		name      string
+		status    int
+		header    http.Header
+		body      string
+		wantCode  zohocpaas.ErrorCode
+		wantError string
+	}{
+		{
+			name:      "HTML page from a proxy",
+			status:    http.StatusBadGateway,
+			header:    http.Header{"Content-Type": {"text/html"}},
+			body:      "<html><body><h1>502 Bad Gateway</h1></body></html>\n",
+			wantError: "zohocpaas: email: 502 Bad Gateway",
+		},
+		{
+			name:   "unknown codes and fields",
+			status: http.StatusTooManyRequests,
+			header: http.Header{"Retry-After": {"120"}},
+			body: `{"error":{"code":"TM_8001","message":"Limit exceeded","request_id":"r-1",` +
+				`"details":[{"code":"FUTURE_123","quota":{"window":"1m"}}]},"future_field":true}`,
+			wantCode:  zohocpaas.CodeLimitExceeded,
+			wantError: "zohocpaas: email: 429 Too Many Requests (TM_8001): Limit exceeded",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := newResponseServer(t, tt.status, tt.header, tt.body)
+
+			_, err := newTestClient(srv).Email.Send(t.Context(), testEmail)
+			apiErr, ok := errors.AsType[*zohocpaas.APIError](err)
+			if !ok {
+				t.Fatalf("error = %v, want an *APIError", err)
+			}
+			if apiErr.StatusCode != tt.status || apiErr.Code != tt.wantCode {
+				t.Errorf("status = %d, code = %q, want %d and %q", apiErr.StatusCode, apiErr.Code, tt.status, tt.wantCode)
+			}
+			for key := range tt.header {
+				if got, want := apiErr.Header.Get(key), tt.header.Get(key); got != want {
+					t.Errorf("header %s = %q, want %q", key, got, want)
+				}
+			}
+			if string(apiErr.Raw) != tt.body || apiErr.Truncated || apiErr.ReadErr != nil {
+				t.Errorf("Raw = %q, Truncated = %t, ReadErr = %v, want the complete body",
+					apiErr.Raw, apiErr.Truncated, apiErr.ReadErr)
+			}
+			if err.Error() != tt.wantError {
+				t.Errorf("error = %q, want %q", err, tt.wantError)
 			}
 		})
 	}
@@ -247,5 +303,62 @@ func TestEmailErrorCodes(t *testing.T) {
 		if string(code) != want {
 			t.Errorf("DetailCode = %q, want %q", code, want)
 		}
+	}
+}
+
+// A nil pointer of an error type in a non-nil error, as a function can return it by mistake, reads as fmt prints it
+// and matches nothing; neither the methods nor errors.Is panic, also when the pointer is nested or wrapped.
+func TestErrorTypesAcceptNilPointers(t *testing.T) {
+	var nilRequest *zohocpaas.RequestError
+	var nilAPI *zohocpaas.APIError
+	if err := nilRequest.Unwrap(); err != nil {
+		t.Errorf("Unwrap of a nil RequestError = %v, want nil", err)
+	}
+	if nilAPI.HasDetailCode(zohocpaas.DetailDuplicateIdempotencyKey) {
+		t.Error("HasDetailCode of a nil APIError = true")
+	}
+	if nilAPI.Is(zohocpaas.ErrDuplicateIdempotencyKey) {
+		t.Error("Is of a nil APIError = true")
+	}
+
+	email := zohocpaas.ChannelEmail
+	tests := []struct {
+		name string
+		err  error
+		text string
+	}{
+		{"nil RequestError", nilRequest, "<nil>"},
+		{"nil APIError", nilAPI, "<nil>"},
+		{"nil RequestError as cause", &zohocpaas.RequestError{Channel: email, Err: nilRequest}, "zohocpaas: email: <nil>"},
+		{"nil APIError as cause", &zohocpaas.RequestError{Channel: email, Err: nilAPI}, "zohocpaas: email: <nil>"},
+		{"nested nil APIError", &zohocpaas.RequestError{Channel: email, Err: &zohocpaas.RequestError{Channel: email, Err: nilAPI}},
+			"zohocpaas: email: email: <nil>"},
+		{"wrapped nil RequestError", fmt.Errorf("send: %w", nilRequest), "send: <nil>"},
+		{"wrapped nil APIError", fmt.Errorf("send: %w", nilAPI), "send: <nil>"},
+		{"wrapped nil cause", fmt.Errorf("send: %w", &zohocpaas.RequestError{Channel: email, Err: fmt.Errorf("retry: %w", nilRequest)}),
+			"send: zohocpaas: email: retry: <nil>"},
+		{"joined nil pointers", errors.Join(nilRequest, nilAPI), "<nil>\n<nil>"},
+	}
+	targets := []error{
+		zohocpaas.ErrValidation, zohocpaas.ErrTransport, zohocpaas.ErrDuplicateIdempotencyKey,
+		zohocpaas.ErrInvalidSignature, zohocpaas.ErrInvalidPayload, context.Canceled,
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.err.Error(); got != tt.text {
+				t.Errorf("Error() = %q, want %q", got, tt.text)
+			}
+			if got := fmt.Sprint(tt.err); got != tt.text {
+				t.Errorf("fmt.Sprint = %q, want %q", got, tt.text)
+			}
+			for _, target := range targets {
+				if errors.Is(tt.err, target) {
+					t.Errorf("errors.Is(%v) = true", target)
+				}
+			}
+			if apiErr, ok := errors.AsType[*zohocpaas.APIError](tt.err); ok && apiErr != nil {
+				t.Errorf("errors.AsType found a non-nil APIError: %v", apiErr)
+			}
+		})
 	}
 }

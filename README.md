@@ -60,6 +60,36 @@ When available, store the returned request ID to correlate the send with email l
 **A successful send can return an empty request ID.** This happens when the response omits the ID
 or the client cannot decode it. Retrying solely because the ID is empty can send a duplicate email.
 
+### Inspect the response
+
+`Send` returns only the request ID. `SendWithResponse` sends the same request through the same code
+and returns everything the client read from the 2xx response:
+
+```go
+resp, err := client.Email.SendWithResponse(ctx, email)
+if err != nil {
+    return err // The same error as from Send. A failed request returns no SendResponse.
+}
+if resp.Truncated || resp.ReadErr != nil {
+    // Zoho accepted the email. Only the response body is incomplete, so do not send it again.
+}
+log.Printf("email accepted with status %d", resp.StatusCode)
+```
+
+| `SendResponse` field | Meaning |
+| --- | --- |
+| `RequestID` | The `request_id` of the body. Empty if the body omits it or cannot be decoded. |
+| `StatusCode` | The actual 2xx status, such as 201. |
+| `Header` | The response headers. |
+| `Raw` | The body as read, at most 64 KiB, including fields that the SDK does not decode and a body that is not JSON. |
+| `Truncated` | The body is longer than 64 KiB. `Raw` holds its first 64 KiB. |
+| `ReadErr` | Reading the body failed. `Raw` holds the bytes read before the failure. |
+
+`Raw` is the complete body only if `Truncated` is false and `ReadErr` is nil. Neither turns an
+accepted email into a failure: a 2xx status means acceptance, whatever the body holds, and an
+error would invite a duplicate send. A failed request returns a nil `SendResponse`. The response
+to a rejected request is available through the `APIError` described below.
+
 ### Optional fields
 
 | Field | Purpose |
@@ -72,7 +102,7 @@ The client omits empty optional fields. See the [Send Email API](https://www.zoh
 
 ## Handle errors and retries
 
-Every failed `client.Email.Send` returns a `*RequestError`. Its `Channel` field identifies
+Every failed `client.Email.Send` and `client.Email.SendWithResponse` returns a `*RequestError`. Its `Channel` field identifies
 the originating service (`ChannelEmail`), even if validation fails before the HTTP request
 starts. Its `Err` field holds the cause. Use `errors.Is` and `errors.AsType` directly on the
 returned error. Both follow the error chain automatically.
@@ -112,8 +142,8 @@ default:
   Transport errors wrap both `ErrTransport` and the original HTTP client error. Use
   `errors.Is(err, context.DeadlineExceeded)` or `errors.Is(err, context.Canceled)` to check the cause.
   Use `errors.AsType[*url.Error](err)` to inspect the HTTP client's URL error when present.
-- **Non-2xx responses** wrap an `*APIError` with the HTTP status. An empty
-  or malformed response body can leave the other fields empty.
+- **Non-2xx responses** wrap an `*APIError` with the HTTP status, the headers, and the body as
+  read. An empty or malformed response body can leave the decoded fields empty.
 
 ### API error details
 
@@ -129,6 +159,24 @@ Use the structured fields for programmatic decisions. See the [email API error c
 | `Message` | Error description returned by Zoho. |
 | `Details` | Individual issues in response order. Each `ErrorDetail` exposes `Code`, `Message`, `Target`, and `TargetValue` when supplied. |
 | `RequestID` | Request identifier for Zoho support. |
+| `Header` | Response headers, such as `Retry-After`. |
+| `Raw` | Response body as read, at most 64 KiB. It keeps codes and fields that the SDK does not decode, and HTML or plain text from a proxy or gateway. |
+| `Truncated` | The body is longer than 64 KiB. `Raw` holds its first 64 KiB. |
+| `ReadErr` | The error that ended reading the body early. `Raw` holds the bytes read before it. |
+
+`Error()` never includes `Header`, `Raw`, `Truncated`, or `ReadErr`. `ReadErr` does not change the
+classification: `errors.Is` and `errors.AsType` do not reach it through the `APIError`, so a body
+that could not be read in full is still an API error, not a transport error.
+
+```go
+if apiErr, ok := errors.AsType[*zohocpaas.APIError](err); ok {
+    retryAfter := apiErr.Header.Get("Retry-After") // The application decides whether and when to retry.
+    if apiErr.Code == "" && len(apiErr.Raw) > 0 {
+        // The body is not a Zoho error object, for example an HTML page from a proxy.
+    }
+    _ = retryAfter
+}
+```
 
 ### Shared and email-specific errors
 
@@ -156,8 +204,41 @@ of shared and email-specific codes.
 Zoho may include recipient addresses or other request values in error messages and details.
 Transport errors may include request URLs and network information. The client passes these
 messages through without redaction. The error summary omits individual details and the request
-ID, but the message itself may still contain sensitive data. Review and redact errors before
-logging them or exposing them to users.
+ID, but the message itself may still contain sensitive data. The `Raw` and `Header` fields of
+`APIError` and `SendResponse` hold the response as received and may contain the same data or cookies.
+
+| Information | Logging |
+| --- | --- |
+| `zohocpaas.SafeError(err)` | Suitable. It contains only content that the SDK controls. |
+| `StatusCode`, `Truncated`, `WebhookEvent.MalformedFields` | Suitable. The paths in `MalformedFields` contain no values of the payload. |
+| `Code`, `ErrorDetail.Code`, `RequestID`, single headers such as `Retry-After` | The application's decision. They are values from Zoho or an intermediary that the SDK does not verify, usually identifiers rather than personal data. `SafeError` includes only codes that equal a constant of the SDK. |
+| `err.Error()`, `APIError.Message`, `ErrorDetail.Message`, `ErrorDetail.TargetValue` | Review and redact first. They may contain addresses, URLs, and other request data. |
+| `Raw`, `Header`, and `ReadErr` of `APIError` and `SendResponse`, and a `SendResponse` as a whole | Review and redact first. They hold the response as received, cookies, or network details. |
+| `WebhookEvent.Raw` | Review and redact first. It holds personal data such as addresses, IP addresses, and locations. |
+
+### Log errors without personal data
+
+`SafeError` describes an error with content that the SDK controls and spares the application its
+own redaction logic:
+
+```go
+if err != nil {
+    slog.Error("email not sent", "error", zohocpaas.SafeError(err))
+}
+```
+
+A rejected duplicate request reads `zohocpaas: email: 409 Conflict (TM_7001; details: SM_158)`,
+even if the application wrapped the error with text that contains an address. The description can
+contain the channel, the HTTP status, error and detail codes that equal a constant of the SDK, the
+category of the error, and the descriptions that the SDK writes for errors it detects itself, such
+as `request validation failed: idempotency key exceeds 100 characters`. A transport error names its
+cause only as `context canceled`, `context deadline exceeded`, or `timeout`.
+
+It never contains the text of the HTTP client, Zoho's messages, target values, request IDs, raw
+response data, codes that are not constants of the SDK, or any text that the application or
+another package wrote. Unknown errors read `unrecognized error`, and a nil error returns an empty
+string. The description is not suitable for decisions: `SafeError` leaves the original error
+unchanged, so keep using `errors.Is` and `errors.AsType` on it. The SDK never logs by itself.
 
 ## Verify webhooks
 
@@ -187,7 +268,7 @@ func webhookHandler(authenticationKey string, handle func(zohocpaas.WebhookEvent
             return
         }
         if err != nil {
-            // ErrInvalidPayload indicates a malformed signed event.
+            // ErrInvalidPayload indicates a signed body that is not one event.
             w.WriteHeader(http.StatusBadRequest)
             return
         }
@@ -204,6 +285,27 @@ func webhookHandler(authenticationKey string, handle func(zohocpaas.WebhookEvent
 The example limits the body to 1 MiB. The application supplies `handle` to deduplicate and process events.
 Acknowledge successfully processed or intentionally ignored
 events with HTTP 200. See [Zoho CPaaS webhooks](https://www.zoho.com/cpaas/help/webhooks.html).
+
+### Verify the signature only
+
+`VerifyWebhookSignature` runs the same check as `ParseWebhook` without parsing the body. Use it to
+keep the verified body for a queue, to forward it unchanged, to read it with a parser of your own,
+or to handle event types that the SDK does not read.
+
+```go
+body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+// Handle err as above.
+if err := zohocpaas.VerifyWebhookSignature(body, r.Header.Get(zohocpaas.SignatureHeader), authenticationKey); err != nil {
+    w.WriteHeader(http.StatusUnauthorized) // err matches ErrInvalidSignature.
+    return
+}
+// body is verified: queue or forward the original bytes.
+```
+
+Pass the original request bytes. A body that was decoded and encoded again does not verify. The
+signature proves that a holder of the authentication key sent this body unchanged. It does not prove
+when: the `ts` value of the header is not signed, and the SDK neither checks it nor prevents replays.
+A verified body can still be any JSON, or none at all. An empty authentication key always fails.
 
 ### Route events by channel
 
@@ -224,6 +326,10 @@ with `webhookHandler` above.
 
 ```go
 func handleEvent(event zohocpaas.WebhookEvent) error {
+    if len(event.MalformedFields) > 0 {
+        // The paths contain no values. Raw holds personal data and stays out of the log.
+        slog.Warn("webhook fields not read", "type", event.Type, "fields", event.MalformedFields)
+    }
     if event.Channel != zohocpaas.ChannelEmail || event.Email == nil {
         return nil
     }
@@ -240,7 +346,7 @@ Check the error before routing.
 
 | Field | Meaning | If missing |
 | --- | --- | --- |
-| `WebhookEvent.RequestID` | Identifies the original send request. Multiple events can share it. | Recognized email events return `ErrInvalidPayload`. Other events can have an empty ID. |
+| `WebhookEvent.RequestID` | Identifies the original send request. Multiple events can share it. | Empty string. Recognized email events list `event_message.request_id` in `MalformedFields`. |
 | `WebhookEvent.WebhookRequestID` | Identifies the webhook request. | Parsing succeeds with an empty string. Never use an empty ID as a deduplication key. |
 | `WebhookEvent.MailAgentKey` | Identifies the Mail Agent that the event belongs to. | Empty string. |
 | `EmailInfo.ClientReference` | Carries the application-defined reference from the send request. | Empty string. |
@@ -273,17 +379,90 @@ The details of the event type are in one of the following fields. The others are
 | `Engagement` | Open and link click | Clicked link, user agent, email client, browser, operating system, device, IP address and location |
 | `SpamComplaint` | Spam complaint | Complaining recipients, sender, return path, feedback loop sender, and IP address |
 
-The recipient is empty if the payload does not identify a single address. The event time falls
-back to the email processing time and is zero if both timestamps are missing. A field that the
-payload omits is the zero value. A field of an unexpected type makes the payload invalid.
+The recipient is empty if the payload does not identify a single address, if a field that could
+name it cannot be read, or if its fields name different addresses. The event time falls back to the
+email processing time when the event names none, and is zero if both timestamps are missing or the
+event time cannot be read. A field that the payload omits is the zero value.
 
-Missing or blank event names and null entries in required single-value arrays are invalid.
+`RecipientSource` and `TimeSource` tell where `Recipient` and `Time` come from, so the application
+does not have to read `Raw` for it:
 
-## Application responsibilities
+| Source | Meaning |
+| --- | --- |
+| `RecipientSourceEvent` | The details of the event name the address in `recipient`, `bounced_recipient`, or a spam complaint's `to` list of exactly one address. Several of these fields that name the same address still count as one statement. |
+| `RecipientSourceSingleRecipient` | The details name no address. The recipient is the only address in the `to`, `cc`, and `bcc` lists of the email together. |
+| `TimeSourceEvent` | The time of the event that its details name. |
+| `TimeSourceProcessed` | The details name no time. The time is when Zoho processed the email, `EmailInfo.ProcessedAt`. |
+| `RecipientSourceUnknown`, `TimeSourceUnknown` | The zero values. `Recipient` is empty, or `Time` is zero. |
+
+Which sources suffice for an action, such as suppressing an address after a hard bounce, is the
+application's decision:
+
+```go
+email := event.Email
+if email != nil && event.Type == zohocpaas.EventEmailHardBounce && email.RecipientSource == zohocpaas.RecipientSourceEvent {
+    // This application suppresses an address only when the bounce names it itself.
+}
+```
+
+### When Zoho changes the payload
+
+The parser reads every field on its own, so a field that changed costs only itself:
+
+| Change | Result |
+| --- | --- |
+| A new field | Ignored by the typed event, kept in `WebhookEvent.Raw`. |
+| A new event type | `Type`, the IDs, and `Raw` are set. `Email` is `nil`. |
+| A field of another type or format, an identifier or address of only white space, or a missing field that every event of its type carries | The typed field is the zero value. Its path, such as `event_message.email_info.processed_time`, is listed in `WebhookEvent.MalformedFields`. Every other field is read, and in a list of addresses every other address and name. |
+| Fields that name different recipients | `EmailEvent.Recipient` is empty, and the paths of those fields are listed in `MalformedFields`. |
+| A body that is not a JSON object, a missing or blank event name, or several values where the payload carries one | `ErrInvalidPayload` and the zero-value event. One event cannot hold the values, and taking one would drop the others. |
+
+`Raw` is a copy of the verified body. It holds personal data such as addresses, IP addresses, and
+locations. The paths in `MalformedFields` contain no values of the payload and can be logged.
+
+## Test webhook handlers
+
+The package `github.com/Taldres/zohocpaas-go/zohocpaastest` lets tests send signed webhook requests
+to the application's real handler. It needs no network, no real credentials, and no test framework.
+
+```go
+func TestWebhookHandler(t *testing.T) {
+    const key = "test-authentication-key" // Configure the handler under test with the same key.
+    body := zohocpaastest.EmailHardBounce()
+    signature := zohocpaastest.SignWebhook(body, key, time.Now())
+
+    r := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/zoho-cpaas", bytes.NewReader(body))
+    r.Header.Set(zohocpaas.SignatureHeader, signature)
+    w := httptest.NewRecorder()
+    webhookHandler(key, handleEvent).ServeHTTP(w, r)
+    if w.Code != http.StatusOK {
+        t.Errorf("status = %d, want 200", w.Code)
+    }
+}
+```
+
+| Function | Returns |
+| --- | --- |
+| `SignWebhook(body, key, timestamp)` | The `producer-signature` header value for any body and key. Pass a fixed time for a reproducible header, or an old one to test a timestamp check of your own. |
+| `EmailDelivered`, `EmailHardBounce`, `EmailSoftBounce`, `EmailSpamComplaint`, `EmailOpen`, `EmailLinkClick` | Realistic payloads of the email events. |
+| `UnknownEvent` | An email event that the SDK does not recognize. `ParseWebhook` returns it with `ChannelEmail` and a nil `Email`. |
+
+The payloads are synthetic: example.com addresses, documentation IP addresses, and made-up
+identifiers. Every call returns a new slice that the test may change, for example with
+`bytes.Replace`. Sign the body after changing it. To test tampered requests, send a changed body
+with the original signature or sign with another key. Tests can sign payloads of their own as well.
+
+## Responsibilities
+
+The SDK encodes requests, authenticates them, reads and decodes responses, verifies webhook
+signatures, and parses events. It reports what it receives, including raw responses up to the size
+limit, raw webhook bodies, fields that it could not read, and where derived values come from. It never retries,
+logs, deduplicates, suppresses recipients, or acts on events by itself.
 
 Applications manage credentials, compose messages, render templates, and generate idempotency keys.
-They also control retries, rate limits, scheduling, persistence, monitoring, and webhook deduplication.
-Recipient suppression, channel selection, and fallback policies belong to the application.
+They also control retries, rate limits, scheduling, persistence, monitoring, logging, and webhook
+deduplication. Recipient suppression, the sources of a recipient or time that suffice for an action,
+timestamp checks on webhook requests, channel selection, and fallback policies belong to the application.
 
 ## Maintaining the OpenAPI contract
 

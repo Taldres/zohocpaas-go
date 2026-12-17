@@ -21,8 +21,7 @@ func TestPostRejectsBodyThatCannotBeEncoded(t *testing.T) {
 	})}
 	c := New("https://cpaas.zoho.eu", "test-api-key", httpClient)
 
-	var out struct{}
-	err := c.post(t.Context(), emailPath, c.Email.authorization, map[string]float64{"amount": math.Inf(1)}, &out)
+	_, err := c.post(t.Context(), emailPath, c.Email.authorization, map[string]float64{"amount": math.Inf(1)})
 	if !errors.Is(err, ErrValidation) {
 		t.Fatalf("error = %v, want ErrValidation", err)
 	}
